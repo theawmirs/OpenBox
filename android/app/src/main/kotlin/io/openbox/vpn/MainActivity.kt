@@ -40,6 +40,7 @@ import io.openbox.vpn.data.OpenBoxProfile
 import io.openbox.vpn.data.VpnConnectionState
 import io.openbox.vpn.ui.AddProfileScreen
 import io.openbox.vpn.ui.CustomRulesScreen
+import io.openbox.vpn.ui.DataUsageScreen
 import io.openbox.vpn.ui.DnsPrivacyScreen
 import io.openbox.vpn.ui.HomeScreen
 import io.openbox.vpn.ui.LogsScreen
@@ -65,6 +66,7 @@ private enum class Route {
     DNS_PRIVACY,
     CUSTOM_RULES,
     SUBSCRIPTIONS,
+    DATA_USAGE,
     RULE_SETS,
     LOGS
 }
@@ -82,6 +84,8 @@ class MainActivity : ComponentActivity() {
                 val subscriptions by viewModel.subscriptions.collectAsState()
                 val settings by viewModel.settings.collectAsState()
                 val vpnState by viewModel.vpnState.collectAsState()
+                val liveTraffic by viewModel.liveTraffic.collectAsState()
+                val trafficSnapshot by viewModel.trafficSnapshot.collectAsState()
                 val logs by viewModel.logs.collectAsState()
                 val apps by viewModel.installedApps.collectAsState()
                 val isBusy by viewModel.isBusy.collectAsState()
@@ -194,9 +198,12 @@ class MainActivity : ComponentActivity() {
                                     activeProfile = activeProfile,
                                     settings = settings,
                                     vpnState = vpnState,
+                                    liveTraffic = liveTraffic,
+                                    trafficSnapshot = trafficSnapshot,
                                     onToggleConnect = toggleConnect,
                                     onOpenProfiles = { navigate(Route.PROFILES) },
                                     onOpenRouting = { navigate(Route.ROUTING_MODE) },
+                                    onOpenDataUsage = { navigate(Route.DATA_USAGE) },
                                     onOpenSettings = { navigate(Route.SETTINGS) },
                                     onOpenLogs = { navigate(Route.LOGS) }
                                 )
@@ -234,6 +241,7 @@ class MainActivity : ComponentActivity() {
                                     onOpenDnsPrivacy = { navigate(Route.DNS_PRIVACY) },
                                     onOpenCustomRules = { navigate(Route.CUSTOM_RULES) },
                                     onOpenSubscriptions = { navigate(Route.SUBSCRIPTIONS) },
+                                    onOpenDataUsage = { navigate(Route.DATA_USAGE) },
                                     onOpenRuleSets = { navigate(Route.RULE_SETS) },
                                     onOpenLogs = { navigate(Route.LOGS) }
                                 )
@@ -270,6 +278,15 @@ class MainActivity : ComponentActivity() {
                                     onAdd = { name, url -> viewModel.addSubscription(name, url) },
                                     onRefresh = { viewModel.refreshSubscription(it) },
                                     onDelete = { viewModel.deleteSubscription(it.id) }
+                                )
+                                Route.DATA_USAGE -> DataUsageScreen(
+                                    liveTraffic = liveTraffic,
+                                    snapshot = trafficSnapshot,
+                                    profiles = profiles,
+                                    isConnected = vpnState is VpnConnectionState.Connected,
+                                    onRefresh = { viewModel.refreshTrafficSnapshot() },
+                                    onReset = { viewModel.resetTrafficStats() },
+                                    onBack = { goBack() }
                                 )
                                 Route.RULE_SETS -> RuleSetsScreen(
                                     settings = settings,

@@ -35,6 +35,17 @@ object OpenBoxColors {
     val Error = Color(0xFFFB7185)
     val ErrorTint = Color(0xFF2D161C)
     val SoftAction = Color(0xFF1F2A33)
+
+    // Traffic-light ping indicator colors (green / yellow / red)
+    val PingGood = Color(0xFF22C55E)
+    val PingMedium = Color(0xFFF59E0B)
+    val PingBad = Color(0xFFEF4444)
+
+    fun latencyColor(ms: Int): Color = when {
+        ms < 0 || ms >= 500 -> PingBad
+        ms >= 200 -> PingMedium
+        else -> PingGood
+    }
 }
 
 private val OpenBoxDarkScheme = darkColorScheme(

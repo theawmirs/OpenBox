@@ -12,6 +12,8 @@ import android.os.Looper
 import androidx.core.app.NotificationCompat
 import io.openbox.vpn.MainActivity
 import io.openbox.vpn.R
+import io.openbox.vpn.core.ByteFormat
+import io.openbox.vpn.data.TrafficStatsStore
 import io.openbox.vpn.engine.VpnEngine
 import io.openbox.vpn.engine.VpnEngineCallbacks
 import io.openbox.vpn.engine.VpnEngineFactory
@@ -32,6 +34,18 @@ class OpenBoxVpnService : VpnService() {
     private var currentProfileName: String = ""
     private var connectedSinceMs: Long = 0L
     private var lastError: String = ""
+    @Volatile
+    private var curUpSpeed: Long = 0L
+    @Volatile
+    private var curDownSpeed: Long = 0L
+    @Volatile
+    private var curUpTotal: Long = 0L
+    @Volatile
+    private var curDownTotal: Long = 0L
+    private var persistedUpTotal: Long = 0L
+    private var persistedDownTotal: Long = 0L
+    private var lastPersistMs: Long = 0L
+    private var lastNotifMs: Long = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -62,8 +76,17 @@ class OpenBoxVpnService : VpnService() {
         currentProfileName = profileName
         currentState = STATE_CONNECTING
         lastError = ""
-        promoteForeground(getString(R.string.vpn_connecting))
+        curUpSpeed = 0L
+        curDownSpeed = 0L
+        curUpTotal = 0L
+        curDownTotal = 0L
+        persistedUpTotal = 0L
+        persistedDownTotal = 0L
+        lastPersistMs = 0L
+        lastNotifMs = 0L
+        promoteForeground(getString(R.string.app_name), getString(R.string.vpn_connecting), showChronometer = false)
         broadcastState()
+        broadcastTraffic()
 
         val configFile = File(filesDir, CONFIG_FILE_NAME)
         if (!configFile.exists()) {
@@ -86,7 +109,7 @@ class OpenBoxVpnService : VpnService() {
                         // Keep state at Connecting until sing-box logs "tunnel established"
                         // so UI never falsely shows Connected during TCP/TLS handshake.
                         currentState = STATE_CONNECTING
-                        promoteForeground(getString(R.string.vpn_connecting))
+                        promoteForeground(getString(R.string.app_name), getString(R.string.vpn_connecting), showChronometer = false)
                         broadcastState()
                         // Safety fallback if a static-key or future version uses a different log string.
                         Handler(Looper.getMainLooper()).postDelayed({
@@ -94,6 +117,29 @@ class OpenBoxVpnService : VpnService() {
                                 markConnected()
                             }
                         }, 15_000L)
+                    }
+
+                    override fun onTraffic(
+                        upSpeedBps: Long,
+                        downSpeedBps: Long,
+                        upTotalBytes: Long,
+                        downTotalBytes: Long
+                    ) {
+                        curUpSpeed = upSpeedBps.coerceAtLeast(0L)
+                        curDownSpeed = downSpeedBps.coerceAtLeast(0L)
+                        curUpTotal = upTotalBytes.coerceAtLeast(0L)
+                        curDownTotal = downTotalBytes.coerceAtLeast(0L)
+
+                        val now = System.currentTimeMillis()
+                        if (now - lastPersistMs >= 4_000L) {
+                            flushTrafficDelta()
+                            lastPersistMs = now
+                        }
+                        if (currentState == STATE_CONNECTED && now - lastNotifMs >= 1_000L) {
+                            lastNotifMs = now
+                            updateConnectedNotification()
+                        }
+                        broadcastTraffic()
                     }
 
                     override fun onStopped(error: String?) {
@@ -107,20 +153,44 @@ class OpenBoxVpnService : VpnService() {
     private fun markConnected() {
         currentState = STATE_CONNECTED
         connectedSinceMs = System.currentTimeMillis()
-        promoteForeground("${getString(R.string.vpn_connected)} — $currentProfileName")
+        lastNotifMs = connectedSinceMs
+        updateConnectedNotification()
         broadcastState()
+        broadcastTraffic()
+    }
+
+    private fun updateConnectedNotification() {
+        val title = "Connected to $currentProfileName"
+        val body = "↑ ${ByteFormat.speed(curUpSpeed)}  ↓ ${ByteFormat.speed(curDownSpeed)}  •  " +
+            "Out: ${ByteFormat.bytes(curUpTotal)} | In: ${ByteFormat.bytes(curDownTotal)}"
+        promoteForeground(title, body, showChronometer = true)
+    }
+
+    private fun flushTrafficDelta() {
+        val deltaUp = (curUpTotal - persistedUpTotal).coerceAtLeast(0L)
+        val deltaDown = (curDownTotal - persistedDownTotal).coerceAtLeast(0L)
+        if (deltaUp > 0L || deltaDown > 0L) {
+            persistedUpTotal = curUpTotal
+            persistedDownTotal = curDownTotal
+            val key = currentProfileId.ifBlank { currentProfileName }
+            TrafficStatsStore.addDelta(this, key, deltaUp, deltaDown)
+        }
     }
 
     private fun stopTunnel(error: String?) {
         if (!error.isNullOrBlank()) {
             broadcastLog("ERROR: $error")
         }
+        flushTrafficDelta()
+        curUpSpeed = 0L
+        curDownSpeed = 0L
         logTailRunning = false
         engine.stop()
         currentState = if (error.isNullOrBlank()) STATE_DISCONNECTED else STATE_ERROR
         lastError = error.orEmpty()
         connectedSinceMs = 0L
         broadcastState()
+        broadcastTraffic()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -140,7 +210,7 @@ class OpenBoxVpnService : VpnService() {
         mgr.createNotificationChannel(channel)
     }
 
-    private fun promoteForeground(text: String) {
+    private fun promoteForeground(title: String, body: String, showChronometer: Boolean) {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -153,14 +223,26 @@ class OpenBoxVpnService : VpnService() {
             Intent(this, OpenBoxVpnService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_vpn_tile)
-            .setContentTitle(getString(R.string.app_name))
-            .setContentText(text)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(openIntent)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
             .addAction(0, getString(R.string.vpn_disconnect), stopIntent)
-            .build()
+
+        if (showChronometer && connectedSinceMs > 0L) {
+            builder.setUsesChronometer(true)
+                .setShowWhen(true)
+                .setWhen(connectedSinceMs)
+        } else {
+            builder.setShowWhen(false)
+        }
+
+        val notification = builder.build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -229,6 +311,17 @@ class OpenBoxVpnService : VpnService() {
         }.start()
     }
 
+    private fun broadcastTraffic() {
+        val intent = Intent(ACTION_TRAFFIC).apply {
+            setPackage(packageName)
+            putExtra(EXTRA_UP_SPEED, curUpSpeed)
+            putExtra(EXTRA_DOWN_SPEED, curDownSpeed)
+            putExtra(EXTRA_UP_TOTAL, curUpTotal)
+            putExtra(EXTRA_DOWN_TOTAL, curDownTotal)
+        }
+        sendBroadcast(intent)
+    }
+
     private fun broadcastLog(line: String) {
         val intent = Intent(ACTION_LOG).apply {
             setPackage(packageName)
@@ -247,6 +340,7 @@ class OpenBoxVpnService : VpnService() {
         const val ACTION_STOP = "io.openbox.vpn.action.STOP"
         const val ACTION_QUERY_STATUS = "io.openbox.vpn.action.QUERY_STATUS"
         const val ACTION_STATE_CHANGED = "io.openbox.vpn.broadcast.STATE_CHANGED"
+        const val ACTION_TRAFFIC = "io.openbox.vpn.broadcast.TRAFFIC"
         const val ACTION_LOG = "io.openbox.vpn.broadcast.LOG"
 
         const val EXTRA_PROFILE_ID = "profile_id"
@@ -254,6 +348,10 @@ class OpenBoxVpnService : VpnService() {
         const val EXTRA_STATE = "state"
         const val EXTRA_SINCE_MS = "since_ms"
         const val EXTRA_ERROR = "error"
+        const val EXTRA_UP_SPEED = "up_speed"
+        const val EXTRA_DOWN_SPEED = "down_speed"
+        const val EXTRA_UP_TOTAL = "up_total"
+        const val EXTRA_DOWN_TOTAL = "down_total"
         const val EXTRA_LOG_LINE = "log_line"
 
         const val STATE_DISCONNECTED = "disconnected"

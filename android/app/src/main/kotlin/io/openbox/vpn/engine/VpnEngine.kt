@@ -5,6 +5,7 @@ import android.net.VpnService
 interface VpnEngineCallbacks {
     fun onLog(line: String)
     fun onStarted()
+    fun onTraffic(upSpeedBps: Long, downSpeedBps: Long, upTotalBytes: Long, downTotalBytes: Long) = Unit
     fun onStopped(error: String? = null)
 }
 

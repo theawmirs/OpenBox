@@ -9,13 +9,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AltRoute
+import androidx.compose.material.icons.automirrored.outlined.AltRoute
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.automirrored.outlined.Rule
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.ReceiptLong
-import androidx.compose.material.icons.outlined.Rule
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,6 +37,7 @@ fun SettingsScreen(
     onOpenDnsPrivacy: () -> Unit,
     onOpenCustomRules: () -> Unit,
     onOpenSubscriptions: () -> Unit,
+    onOpenDataUsage: () -> Unit,
     onOpenRuleSets: () -> Unit,
     onOpenLogs: () -> Unit
 ) {
@@ -61,7 +63,7 @@ fun SettingsScreen(
             NavRow(
                 title = "Routing mode",
                 subtitle = settings.routingMode.label,
-                icon = Icons.Outlined.AltRoute,
+                icon = Icons.AutoMirrored.Outlined.AltRoute,
                 onClick = onOpenRoutingMode
             )
             NavRow(
@@ -83,7 +85,7 @@ fun SettingsScreen(
             NavRow(
                 title = "Custom rules",
                 subtitle = "Domains & CIDR overrides",
-                icon = Icons.Outlined.Rule,
+                icon = Icons.AutoMirrored.Outlined.Rule,
                 onClick = onOpenCustomRules
             )
 
@@ -92,6 +94,12 @@ fun SettingsScreen(
             Spacer(Modifier.height(6.dp))
 
             SectionLabel("Tools")
+            NavRow(
+                title = "Data usage",
+                subtitle = "Session, daily & per-profile traffic",
+                icon = Icons.Outlined.DataUsage,
+                onClick = onOpenDataUsage
+            )
             NavRow(
                 title = "Subscriptions",
                 subtitle = if (subscriptionCount == 0) "Manage https:// profile links" else "$subscriptionCount active",
@@ -107,7 +115,7 @@ fun SettingsScreen(
             NavRow(
                 title = "Connection logs",
                 subtitle = "Troubleshoot connection issues",
-                icon = Icons.Outlined.ReceiptLong,
+                icon = Icons.AutoMirrored.Outlined.ReceiptLong,
                 onClick = onOpenLogs
             )
 

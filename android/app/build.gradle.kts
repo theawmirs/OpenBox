@@ -15,8 +15,8 @@ android {
         applicationId = "io.openbox.vpn"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.2.0"
+        versionCode = 8
+        versionName = "0.3.0"
 
         buildConfigField("boolean", "HAS_LIBBOX", hasLibbox.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

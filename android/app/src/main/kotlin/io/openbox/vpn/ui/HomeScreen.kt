@@ -20,10 +20,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.outlined.AccountCircle
-import androidx.compose.material.icons.outlined.AltRoute
+import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
@@ -48,9 +50,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.openbox.vpn.BuildConfig
 import io.openbox.vpn.R
+import io.openbox.vpn.core.ByteFormat
 import io.openbox.vpn.core.SplitTunnelMode
 import io.openbox.vpn.data.AppSettings
+import io.openbox.vpn.data.LiveTrafficState
 import io.openbox.vpn.data.OpenBoxProfile
+import io.openbox.vpn.data.TrafficSnapshot
 import io.openbox.vpn.data.VpnConnectionState
 import io.openbox.vpn.ui.theme.OpenBoxColors
 import kotlinx.coroutines.delay
@@ -60,9 +65,12 @@ fun HomeScreen(
     activeProfile: OpenBoxProfile?,
     settings: AppSettings,
     vpnState: VpnConnectionState,
+    liveTraffic: LiveTrafficState,
+    trafficSnapshot: TrafficSnapshot,
     onToggleConnect: () -> Unit,
     onOpenProfiles: () -> Unit,
     onOpenRouting: () -> Unit,
+    onOpenDataUsage: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenLogs: () -> Unit
 ) {
@@ -232,13 +240,52 @@ fun HomeScreen(
                     MetaPill(settings.routingMode.label.replace("Bypass LAN & Iran", "Bypass Iran"))
                     val ms = activeProfile.lastLatencyMs
                     if (ms != null) {
+                        val pingColor = OpenBoxColors.latencyColor(ms)
                         MetaPill(
                             text = if (ms < 0) "timeout" else "$ms ms",
-                            color = when {
-                                ms < 0 -> OpenBoxColors.Error
-                                ms < 250 -> OpenBoxColors.Connected
-                                else -> OpenBoxColors.Connecting
-                            }
+                            color = pingColor,
+                            dotColor = pingColor
+                        )
+                    }
+                }
+            }
+
+            if (isConnected) {
+                Spacer(Modifier.height(18.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(OpenBoxColors.Surface)
+                        .clickable { onOpenDataUsage() }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            "↑ ${ByteFormat.speed(liveTraffic.upSpeedBps)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = OpenBoxColors.TextPrimary
+                        )
+                        Text(
+                            "Out: ${ByteFormat.bytes(liveTraffic.sessionUpBytes)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = OpenBoxColors.TextSecondary
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            "↓ ${ByteFormat.speed(liveTraffic.downSpeedBps)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = OpenBoxColors.Connected
+                        )
+                        Text(
+                            "In: ${ByteFormat.bytes(liveTraffic.sessionDownBytes)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = OpenBoxColors.TextSecondary
                         )
                     }
                 }
@@ -287,8 +334,17 @@ fun HomeScreen(
         NavRow(
             title = "Routing",
             subtitle = "${settings.routingMode.label} • $splitLabel",
-            icon = Icons.Outlined.AltRoute,
+            icon = Icons.AutoMirrored.Outlined.AltRoute,
             onClick = onOpenRouting
+        )
+        CalmHairline()
+        val totalToday = trafficSnapshot.today.totalBytes +
+            if (isConnected) liveTraffic.sessionUpBytes + liveTraffic.sessionDownBytes else 0L
+        NavRow(
+            title = "Data usage",
+            subtitle = "Today: ${ByteFormat.bytes(totalToday)} • All time: ${ByteFormat.bytes(trafficSnapshot.allTime.totalBytes)}",
+            icon = Icons.Outlined.DataUsage,
+            onClick = onOpenDataUsage
         )
         CalmHairline()
         NavRow(
@@ -308,18 +364,32 @@ fun HomeScreen(
 @Composable
 private fun MetaPill(
     text: String,
-    color: androidx.compose.ui.graphics.Color = OpenBoxColors.TextSecondary
+    color: androidx.compose.ui.graphics.Color = OpenBoxColors.TextSecondary,
+    dotColor: androidx.compose.ui.graphics.Color? = null
 ) {
     Surface(
         color = OpenBoxColors.Surface,
         shape = RoundedCornerShape(99.dp),
         border = BorderStroke(1.dp, OpenBoxColors.Hairline)
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (dotColor != null) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = color
+            )
+        }
     }
 }

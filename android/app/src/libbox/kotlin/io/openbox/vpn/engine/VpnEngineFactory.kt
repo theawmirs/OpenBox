@@ -10,22 +10,30 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import io.nekohasekai.libbox.BridgeOptions
 import io.nekohasekai.libbox.BridgeSession
+import io.nekohasekai.libbox.CommandClient
+import io.nekohasekai.libbox.CommandClientHandler
+import io.nekohasekai.libbox.CommandClientOptions
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.ConnectionEvents
 import io.nekohasekai.libbox.ConnectionOwner
 import io.nekohasekai.libbox.ExchangeContext
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LocalDNSTransport
+import io.nekohasekai.libbox.LogIterator
 import io.nekohasekai.libbox.NeighborUpdateListener
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.Notification
+import io.nekohasekai.libbox.OutboundGroupItemIterator
+import io.nekohasekai.libbox.OutboundGroupIterator
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.PlatformUser
 import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.ShellSession
+import io.nekohasekai.libbox.StatusMessage
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
@@ -52,6 +60,9 @@ private class LibboxVpnEngine : VpnEngine {
 
     @Volatile
     private var commandServer: CommandServer? = null
+
+    @Volatile
+    private var statusClient: CommandClient? = null
 
     @Volatile
     private var tunFd: ParcelFileDescriptor? = null
@@ -118,6 +129,8 @@ private class LibboxVpnEngine : VpnEngine {
             server.startOrReloadService(singBoxJson, OverrideOptions())
             commandServer = server
 
+            startStatusClient(callbacks)
+
             callbacks.onLog("OpenBox tunnel started with sing-box openvpn-client endpoint.")
             callbacks.onStarted()
         } catch (t: Throwable) {
@@ -127,7 +140,48 @@ private class LibboxVpnEngine : VpnEngine {
         }
     }
 
+    private fun startStatusClient(callbacks: VpnEngineCallbacks) {
+        val options = CommandClientOptions().apply {
+            addCommand(Libbox.CommandStatus)
+            statusInterval = 1_000_000_000L // 1 second in nanoseconds
+        }
+        val clientHandler = object : CommandClientHandler {
+            override fun clearLogs() = Unit
+            override fun connected() = Unit
+            override fun disconnected(message: String) = Unit
+            override fun initializeClashMode(modeList: StringIterator, currentMode: String) = Unit
+            override fun setDefaultLogLevel(level: Int) = Unit
+            override fun updateClashMode(newMode: String) = Unit
+            override fun writeConnectionEvents(events: ConnectionEvents) = Unit
+            override fun writeGroups(groups: OutboundGroupIterator) = Unit
+            override fun writeLogs(messageList: LogIterator) = Unit
+            override fun writeOutbounds(outbounds: OutboundGroupItemIterator) = Unit
+            override fun writeStatus(message: StatusMessage) {
+                if (message.trafficAvailable) {
+                    callbacks.onTraffic(
+                        upSpeedBps = message.uplink,
+                        downSpeedBps = message.downlink,
+                        upTotalBytes = message.uplinkTotal,
+                        downTotalBytes = message.downlinkTotal
+                    )
+                }
+            }
+        }
+        runCatching {
+            val client = Libbox.newCommandClient(clientHandler, options)
+            client.connect()
+            statusClient = client
+        }.onFailure { err ->
+            callbacks.onLog("Traffic monitor unavailable: ${err.message}")
+        }
+    }
+
     override fun stop() {
+        val client = statusClient
+        statusClient = null
+        if (client != null) {
+            runCatching { client.disconnect() }
+        }
         val server = commandServer
         commandServer = null
         if (server != null) {

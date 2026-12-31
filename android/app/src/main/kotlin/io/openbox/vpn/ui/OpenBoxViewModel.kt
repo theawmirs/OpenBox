@@ -17,10 +17,13 @@ import io.openbox.vpn.core.OvpnUriCodec
 import io.openbox.vpn.core.PingTester
 import io.openbox.vpn.core.SingBoxConfigBuilder
 import io.openbox.vpn.data.AppSettings
+import io.openbox.vpn.data.LiveTrafficState
 import io.openbox.vpn.data.OpenBoxProfile
 import io.openbox.vpn.data.RuleSetManager
 import io.openbox.vpn.data.SubscriptionFetcher
 import io.openbox.vpn.data.SubscriptionItem
+import io.openbox.vpn.data.TrafficSnapshot
+import io.openbox.vpn.data.TrafficStatsStore
 import io.openbox.vpn.data.VpnConnectionState
 import io.openbox.vpn.service.OpenBoxVpnService
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +64,12 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
     private val _vpnState = MutableStateFlow<VpnConnectionState>(VpnConnectionState.Disconnected)
     val vpnState: StateFlow<VpnConnectionState> = _vpnState.asStateFlow()
 
+    private val _liveTraffic = MutableStateFlow(LiveTrafficState())
+    val liveTraffic: StateFlow<LiveTrafficState> = _liveTraffic.asStateFlow()
+
+    private val _trafficSnapshot = MutableStateFlow(TrafficSnapshot())
+    val trafficSnapshot: StateFlow<TrafficSnapshot> = _trafficSnapshot.asStateFlow()
+
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs.asStateFlow()
 
@@ -88,9 +97,23 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
                     _vpnState.value = when (state) {
                         OpenBoxVpnService.STATE_CONNECTING -> VpnConnectionState.Connecting(name)
                         OpenBoxVpnService.STATE_CONNECTED -> VpnConnectionState.Connected(id, name, since)
-                        OpenBoxVpnService.STATE_ERROR -> VpnConnectionState.Error(error.ifBlank { "VPN error" })
-                        else -> VpnConnectionState.Disconnected
+                        OpenBoxVpnService.STATE_ERROR -> {
+                            refreshTrafficSnapshot()
+                            VpnConnectionState.Error(error.ifBlank { "VPN error" })
+                        }
+                        else -> {
+                            refreshTrafficSnapshot()
+                            VpnConnectionState.Disconnected
+                        }
                     }
+                }
+                OpenBoxVpnService.ACTION_TRAFFIC -> {
+                    _liveTraffic.value = LiveTrafficState(
+                        upSpeedBps = intent.getLongExtra(OpenBoxVpnService.EXTRA_UP_SPEED, 0L),
+                        downSpeedBps = intent.getLongExtra(OpenBoxVpnService.EXTRA_DOWN_SPEED, 0L),
+                        sessionUpBytes = intent.getLongExtra(OpenBoxVpnService.EXTRA_UP_TOTAL, 0L),
+                        sessionDownBytes = intent.getLongExtra(OpenBoxVpnService.EXTRA_DOWN_TOTAL, 0L)
+                    )
                 }
                 OpenBoxVpnService.ACTION_LOG -> {
                     val line = intent.getStringExtra(OpenBoxVpnService.EXTRA_LOG_LINE).orEmpty()
@@ -103,12 +126,14 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
     init {
         val filter = IntentFilter().apply {
             addAction(OpenBoxVpnService.ACTION_STATE_CHANGED)
+            addAction(OpenBoxVpnService.ACTION_TRAFFIC)
             addAction(OpenBoxVpnService.ACTION_LOG)
         }
         ContextCompat.registerReceiver(app, statusReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
         viewModelScope.launch(Dispatchers.IO) {
             RuleSetManager.ensureBundled(app)
+            _trafficSnapshot.value = TrafficStatsStore.read(app)
         }
         viewModelScope.launch {
             settingsRepo.settingsFlow.collect { _settings.value = it }
@@ -400,6 +425,19 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearLogs() {
         _logs.value = emptyList()
+    }
+
+    fun refreshTrafficSnapshot() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _trafficSnapshot.value = TrafficStatsStore.read(app)
+        }
+    }
+
+    fun resetTrafficStats() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _trafficSnapshot.value = TrafficStatsStore.reset(app)
+            _messages.tryEmit("Data usage cleared")
+        }
     }
 
     fun appendLog(line: String) {
