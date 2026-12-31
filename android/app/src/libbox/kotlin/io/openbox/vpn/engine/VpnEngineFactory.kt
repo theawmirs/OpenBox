@@ -1,24 +1,42 @@
 package io.openbox.vpn.engine
 
+import android.net.ConnectivityManager
 import android.net.IpPrefix
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import io.nekohasekai.libbox.BoxService
+import io.nekohasekai.libbox.BridgeOptions
+import io.nekohasekai.libbox.BridgeSession
+import io.nekohasekai.libbox.CommandServer
+import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.ConnectionOwner
+import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.LocalDNSTransport
+import io.nekohasekai.libbox.NeighborUpdateListener
+import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
+import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.Notification
+import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.PlatformUser
+import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.ShellSession
 import io.nekohasekai.libbox.StringIterator
+import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
+import io.nekohasekai.libbox.WIFIState
 import java.io.File
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface as JavaNetworkInterface
+import java.util.Collections
 
 /**
- * Real sing-box 1.14+ libbox engine adapter.
+ * Real sing-box v1.14.12 libbox engine adapter.
  * Automatically compiled when android/app/libs/libbox.aar is present.
- *
- * Note: Because sing-box's experimental/libbox PlatformInterface evolves slightly across
- * minor releases, verify any optional interface methods against your built libbox.aar tag.
  */
 object VpnEngineFactory {
     fun create(): VpnEngine = LibboxVpnEngine()
@@ -26,8 +44,14 @@ object VpnEngineFactory {
 
 private class LibboxVpnEngine : VpnEngine {
     override val isRealCore: Boolean = true
-    private var serviceInstance: BoxService? = null
+
+    @Volatile
+    private var commandServer: CommandServer? = null
+
+    @Volatile
     private var tunFd: ParcelFileDescriptor? = null
+
+    private var platformAdapter: AndroidPlatformAdapter? = null
 
     override fun start(service: VpnService, singBoxJson: String, callbacks: VpnEngineCallbacks) {
         stop()
@@ -35,15 +59,61 @@ private class LibboxVpnEngine : VpnEngine {
             val baseDir = File(service.filesDir, "sing-box").apply { mkdirs() }
             val workDir = File(baseDir, "work").apply { mkdirs() }
             val tempDir = File(service.cacheDir, "sing-box").apply { mkdirs() }
-            Libbox.setup(baseDir.path, workDir.path, tempDir.path, false)
 
-            val platform = AndroidPlatformAdapter(service, callbacks) { fd ->
-                tunFd = fd
+            val setup = SetupOptions().apply {
+                basePath = baseDir.path
+                workingPath = workDir.path
+                tempPath = tempDir.path
+                fixAndroidStack = true
+                logMaxLines = 300L
+                debug = false
             }
-            val box = Libbox.newService(singBoxJson, platform)
-            box.start()
-            serviceInstance = box
-            callbacks.onLog("libbox started with OpenVPN client endpoint.")
+            Libbox.setup(setup)
+            callbacks.onLog("libbox ${Libbox.version()} initialized (Go ${Libbox.goVersion()}).")
+
+            // Validate config against the real sing-box v1.14.12 parser before starting.
+            Libbox.checkConfig(singBoxJson)
+
+            val handler = object : CommandServerHandler {
+                override fun connectSSHAgent(): Int = -1
+
+                override fun getSystemProxyStatus(): SystemProxyStatus =
+                    SystemProxyStatus().apply {
+                        available = false
+                        enabled = false
+                    }
+
+                override fun serviceReload() {
+                    callbacks.onLog("Service reload requested.")
+                }
+
+                override fun serviceStop() {
+                    callbacks.onLog("Service stop requested by core.")
+                    callbacks.onStopped(null)
+                }
+
+                override fun setSystemProxyEnabled(isEnabled: Boolean) = Unit
+
+                override fun triggerNativeCrash() {
+                    error("Native crash triggered")
+                }
+
+                override fun writeDebugMessage(message: String) {
+                    if (message.isNotBlank()) callbacks.onLog(message)
+                }
+            }
+
+            val adapter = AndroidPlatformAdapter(service, callbacks) { pfd ->
+                tunFd = pfd
+            }
+            platformAdapter = adapter
+
+            val server = Libbox.newCommandServer(handler, adapter)
+            server.start()
+            server.startOrReloadService(singBoxJson, OverrideOptions())
+            commandServer = server
+
+            callbacks.onLog("OpenBox tunnel started with sing-box openvpn-client endpoint.")
             callbacks.onStarted()
         } catch (t: Throwable) {
             callbacks.onLog("libbox start error: ${t.message}")
@@ -53,8 +123,14 @@ private class LibboxVpnEngine : VpnEngine {
     }
 
     override fun stop() {
-        runCatching { serviceInstance?.close() }
-        serviceInstance = null
+        val server = commandServer
+        commandServer = null
+        if (server != null) {
+            runCatching { server.closeService() }
+            runCatching { server.close() }
+        }
+        runCatching { platformAdapter?.close() }
+        platformAdapter = null
         runCatching { tunFd?.close() }
         tunFd = null
     }
@@ -66,8 +142,15 @@ private class AndroidPlatformAdapter(
     private val onTunOpened: (ParcelFileDescriptor) -> Unit
 ) : PlatformInterface {
 
+    private val connectivity: ConnectivityManager =
+        vpnService.getSystemService(ConnectivityManager::class.java)
+
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
     override fun autoDetectInterfaceControl(fd: Int) {
-        vpnService.protect(fd)
+        if (!vpnService.protect(fd)) {
+            callbacks.onLog("Warning: VpnService.protect($fd) returned false.")
+        }
     }
 
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
@@ -77,35 +160,60 @@ private class AndroidPlatformAdapter(
             .setSession("OpenBox")
             .setMtu(options.mtu)
 
-        val v4 = options.inet4Address
-        while (v4.hasNext()) {
-            val addr = v4.next()
+        val v4Addrs = options.inet4Address
+        while (v4Addrs.hasNext()) {
+            val addr = v4Addrs.next()
             builder.addAddress(addr.address(), addr.prefix())
         }
-        val v6 = options.inet6Address
-        while (v6.hasNext()) {
-            val addr = v6.next()
+        var hasV6 = false
+        val v6Addrs = options.inet6Address
+        while (v6Addrs.hasNext()) {
+            val addr = v6Addrs.next()
             builder.addAddress(addr.address(), addr.prefix())
+            hasV6 = true
         }
 
-        val dnsServer = options.dnsServerAddress
-        if (dnsServer != null && dnsServer.value.isNotEmpty()) {
-            builder.addDnsServer(dnsServer.value)
+        val dnsServers = options.dnsServerAddress
+        while (dnsServers.hasNext()) {
+            val dns = dnsServers.next()
+            if (dns.isNotBlank()) builder.addDnsServer(dns)
         }
 
         if (options.autoRoute) {
-            builder.addRoute("0.0.0.0", 0)
-            builder.addRoute("::", 0)
+            val v4Routes = options.inet4RouteAddress
+            if (v4Routes.hasNext()) {
+                while (v4Routes.hasNext()) {
+                    val r = v4Routes.next()
+                    builder.addRoute(r.address(), r.prefix())
+                }
+            } else {
+                builder.addRoute("0.0.0.0", 0)
+            }
+
+            val v6Routes = options.inet6RouteAddress
+            if (v6Routes.hasNext()) {
+                while (v6Routes.hasNext()) {
+                    val r = v6Routes.next()
+                    builder.addRoute(r.address(), r.prefix())
+                }
+            } else if (hasV6) {
+                builder.addRoute("::", 0)
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val ex4 = options.inet4RouteExcludeAddress
                 while (ex4.hasNext()) {
                     val p = ex4.next()
-                    builder.excludeRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+                    runCatching {
+                        builder.excludeRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+                    }
                 }
                 val ex6 = options.inet6RouteExcludeAddress
                 while (ex6.hasNext()) {
                     val p = ex6.next()
-                    builder.excludeRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+                    runCatching {
+                        builder.excludeRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+                    }
                 }
             }
         }
@@ -120,7 +228,7 @@ private class AndroidPlatformAdapter(
             while (exclude.hasNext()) {
                 runCatching { builder.addDisallowedApplication(exclude.next()) }
             }
-            // Always bypass ourselves to avoid routing loops.
+            // Always exclude OpenBox itself to prevent routing loops.
             runCatching { builder.addDisallowedApplication(vpnService.packageName) }
         }
 
@@ -129,15 +237,83 @@ private class AndroidPlatformAdapter(
         return pfd.fd
     }
 
-    override fun writeLog(message: String) {
-        callbacks.onLog(message)
+    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+        closeDefaultInterfaceMonitor(listener)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                notifyInterface(network, listener)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                notifyInterface(network, listener)
+            }
+
+            override fun onLost(network: Network) {
+                listener.updateDefaultInterface("", -1, false, false)
+            }
+        }
+        networkCallback = callback
+        runCatching {
+            connectivity.registerDefaultNetworkCallback(callback)
+            connectivity.activeNetwork?.let { notifyInterface(it, listener) }
+        }.onFailure { err ->
+            callbacks.onLog("Default network monitor error: ${err.message}")
+        }
     }
 
-    override fun sendNotification(notification: Notification) {
-        callbacks.onLog("${notification.title}: ${notification.body}")
+    private fun notifyInterface(network: Network, listener: InterfaceUpdateListener) {
+        val lp = connectivity.getLinkProperties(network) ?: return
+        val caps = connectivity.getNetworkCapabilities(network)
+        val ifName = lp.interfaceName ?: return
+        val ifIndex = runCatching { JavaNetworkInterface.getByName(ifName)?.index ?: -1 }.getOrDefault(-1)
+        val isExpensive = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        val isConstrained = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM && caps != null) {
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_BANDWIDTH_CONSTRAINED)
+        } else {
+            false
+        }
+        listener.updateDefaultInterface(ifName, ifIndex, isExpensive, isConstrained)
     }
 
-    override fun useProcFS(): Boolean = false
+    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching { connectivity.unregisterNetworkCallback(cb) }
+    }
+
+    override fun getInterfaces(): NetworkInterfaceIterator {
+        val result = mutableListOf<LibboxNetworkInterface>()
+        val rawInterfaces = runCatching {
+            Collections.list(JavaNetworkInterface.getNetworkInterfaces())
+        }.getOrDefault(emptyList())
+
+        for (ni in rawInterfaces) {
+            if (!ni.isUp || ni.isLoopback) continue
+            val addrs = ni.interfaceAddresses
+                .mapNotNull { ia ->
+                    val host = ia.address?.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+                    "$host/${ia.networkPrefixLength}"
+                }
+            if (addrs.isEmpty()) continue
+            val entry = LibboxNetworkInterface().apply {
+                index = ni.index
+                name = ni.name
+                mtu = runCatching { ni.mtu }.getOrDefault(1500)
+                addresses = ListStringIterator(addrs)
+                type = guessInterfaceType(ni.name)
+                metered = false
+            }
+            result.add(entry)
+        }
+        return ListNetworkInterfaceIterator(result)
+    }
+
+    private fun guessInterfaceType(name: String): Int = when {
+        name.startsWith("wlan") || name.startsWith("wifi") -> Libbox.InterfaceTypeWIFI
+        name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("pdp") -> Libbox.InterfaceTypeCellular
+        name.startsWith("eth") || name.startsWith("en") -> Libbox.InterfaceTypeEthernet
+        else -> Libbox.InterfaceTypeOther
+    }
 
     override fun findConnectionOwner(
         ipProtocol: Int,
@@ -145,17 +321,106 @@ private class AndroidPlatformAdapter(
         sourcePort: Int,
         destinationAddress: String,
         destinationPort: Int
-    ): Int = -1
+    ): ConnectionOwner {
+        val owner = ConnectionOwner()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val uid = connectivity.getConnectionOwnerUid(
+                    ipProtocol,
+                    InetSocketAddress(sourceAddress, sourcePort),
+                    InetSocketAddress(destinationAddress, destinationPort)
+                )
+                owner.userId = uid
+                if (uid >= 0) {
+                    val pkgs = vpnService.packageManager.getPackagesForUid(uid)?.toList().orEmpty()
+                    if (pkgs.isNotEmpty()) {
+                        owner.setAndroidPackageNames(ListStringIterator(pkgs))
+                    }
+                }
+            }
+        }
+        return owner
+    }
 
-    override fun packageNameByUid(uid: Int): String =
-        vpnService.packageManager.getNameForUid(uid) ?: ""
+    override fun sendNotification(notification: Notification) {
+        callbacks.onLog("${notification.title}: ${notification.body}")
+    }
 
-    override fun uidByPackageName(packageName: String): Int =
-        runCatching { vpnService.packageManager.getPackageUid(packageName, 0) }.getOrDefault(-1)
+    override fun cancelNotification(typeName: String, id: Int) = Unit
 
     override fun clearDNSCache() = Unit
 
-    override fun readWIFIState(): io.nekohasekai.libbox.WIFIState? = null
+    override fun readWIFIState(): WIFIState? = null
 
-    override fun systemCertificates(): StringIterator? = null
+    override fun registerMyInterface(name: String) = Unit
+
+    override fun includeAllNetworks(): Boolean = false
+
+    override fun localDNSTransport(): LocalDNSTransport? = null
+
+    override fun startNeighborMonitor(listener: NeighborUpdateListener) = Unit
+
+    override fun closeNeighborMonitor(listener: NeighborUpdateListener) = Unit
+
+    override fun usePlatformBridge(): Boolean = false
+
+    override fun createBridge(options: BridgeOptions): BridgeSession {
+        throw UnsupportedOperationException("Platform bridge not enabled")
+    }
+
+    override fun usePlatformShell(): Boolean = false
+
+    override fun checkPlatformShell() {
+        throw UnsupportedOperationException("Platform shell not enabled")
+    }
+
+    override fun lookupUser(name: String): PlatformUser {
+        throw UnsupportedOperationException("Platform shell not enabled")
+    }
+
+    override fun lookupSFTPServer(): String {
+        throw UnsupportedOperationException("Platform shell not enabled")
+    }
+
+    override fun readSystemSSHHostKey(): String {
+        throw UnsupportedOperationException("Platform shell not enabled")
+    }
+
+    override fun openShellSession(
+        user: PlatformUser,
+        command: String,
+        env: StringIterator,
+        dir: String,
+        rows: Int,
+        cols: Int
+    ): ShellSession {
+        throw UnsupportedOperationException("Platform shell not enabled")
+    }
+
+    override fun tailscaleHostname(): String = ""
+
+    override fun underAppStore(): Boolean = false
+
+    override fun underNetworkExtension(): Boolean = false
+
+    fun close() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching { connectivity.unregisterNetworkCallback(cb) }
+    }
+}
+
+private class ListStringIterator(private val items: List<String>) : StringIterator {
+    private var idx = 0
+    override fun hasNext(): Boolean = idx < items.size
+    override fun len(): Int = items.size
+    override fun next(): String = items[idx++]
+}
+
+private class ListNetworkInterfaceIterator(
+    private val items: List<LibboxNetworkInterface>
+) : NetworkInterfaceIterator {
+    private var idx = 0
+    override fun hasNext(): Boolean = idx < items.size
+    override fun next(): LibboxNetworkInterface = items[idx++]
 }
