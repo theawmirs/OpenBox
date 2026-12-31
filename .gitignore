@@ -28,6 +28,7 @@ android/app/libs/*.aar
 
 # Desktop build & downloaded binaries
 desktop/.gradle/
+desktop/.kotlin/
 desktop/build/
 desktop/bin/*.exe
 desktop/bin/*.dll
