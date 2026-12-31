@@ -112,7 +112,9 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
                         upSpeedBps = intent.getLongExtra(OpenBoxVpnService.EXTRA_UP_SPEED, 0L),
                         downSpeedBps = intent.getLongExtra(OpenBoxVpnService.EXTRA_DOWN_SPEED, 0L),
                         sessionUpBytes = intent.getLongExtra(OpenBoxVpnService.EXTRA_UP_TOTAL, 0L),
-                        sessionDownBytes = intent.getLongExtra(OpenBoxVpnService.EXTRA_DOWN_TOTAL, 0L)
+                        sessionDownBytes = intent.getLongExtra(OpenBoxVpnService.EXTRA_DOWN_TOTAL, 0L),
+                        exitIp = intent.getStringExtra(OpenBoxVpnService.EXTRA_EXIT_IP).orEmpty(),
+                        endpointAddr = intent.getStringExtra(OpenBoxVpnService.EXTRA_ENDPOINT_ADDR).orEmpty()
                     )
                 }
                 OpenBoxVpnService.ACTION_LOG -> {
@@ -351,16 +353,20 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun buildActiveSingBoxJson(profile: OpenBoxProfile, includeFileLog: Boolean = false): String {
+    fun buildActiveSingBoxJson(
+        profile: OpenBoxProfile,
+        includeFileLog: Boolean = false,
+        probeHttpPort: Int = 0
+    ): String {
         RuleSetManager.ensureBundled(app)
         val cfg = OvpnUriCodec.decode(profile.ovpnUri)
         val localPaths = RuleSetManager.localPaths(app)
         val base = _settings.value.toRoutingOptions(localPaths)
         val opts = if (includeFileLog) {
             val logPath = File(app.filesDir, OpenBoxVpnService.LOG_FILE_NAME).absolutePath
-            base.copy(logOutputPath = logPath, logLevel = "info")
+            base.copy(logOutputPath = logPath, logLevel = "info", probeHttpPort = probeHttpPort)
         } else {
-            base
+            base.copy(probeHttpPort = probeHttpPort)
         }
         return SingBoxConfigBuilder.build(cfg, opts)
     }
@@ -397,13 +403,17 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         try {
-            val json = buildActiveSingBoxJson(profile, includeFileLog = true)
+            val probePort = runCatching {
+                java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            }.getOrDefault(0)
+            val json = buildActiveSingBoxJson(profile, includeFileLog = true, probeHttpPort = probePort)
             File(app.filesDir, OpenBoxVpnService.CONFIG_FILE_NAME).writeText(json)
             appendLog("Starting tunnel for ${profile.name} (${profile.server}:${profile.port})...")
             val intent = Intent(app, OpenBoxVpnService::class.java).apply {
                 action = OpenBoxVpnService.ACTION_START
                 putExtra(OpenBoxVpnService.EXTRA_PROFILE_ID, profile.id)
                 putExtra(OpenBoxVpnService.EXTRA_PROFILE_NAME, profile.name)
+                putExtra(OpenBoxVpnService.EXTRA_PROBE_PORT, probePort)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 app.startForegroundService(intent)

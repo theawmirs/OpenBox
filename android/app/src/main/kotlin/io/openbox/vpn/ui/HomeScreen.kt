@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.outlined.AccountCircle
@@ -145,12 +147,13 @@ fun HomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(OpenBoxColors.Canvas)
+            .verticalScroll(rememberScrollState())
     ) {
-        // Minimal brand header
+        // Minimal brand header (tight top spacing — Scaffold already handles status bar inset)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 18.dp),
+                .padding(horizontal = 24.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -182,7 +185,7 @@ fun HomeScreen(
             )
         }
 
-        Spacer(Modifier.height(42.dp))
+        Spacer(Modifier.height(20.dp))
 
         // Hero status block
         Column(modifier = Modifier.padding(horizontal = 24.dp)) {
@@ -251,47 +254,82 @@ fun HomeScreen(
             }
 
             if (isConnected) {
-                Spacer(Modifier.height(18.dp))
-                Row(
+                Spacer(Modifier.height(14.dp))
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(OpenBoxColors.Surface)
                         .clickable { onOpenDataUsage() }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column {
-                        Text(
-                            "↑ ${ByteFormat.speed(liveTraffic.upSpeedBps)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = OpenBoxColors.TextPrimary
-                        )
-                        Text(
-                            "Out: ${ByteFormat.bytes(liveTraffic.sessionUpBytes)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = OpenBoxColors.TextSecondary
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                "↑ ${ByteFormat.speed(liveTraffic.upSpeedBps)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = OpenBoxColors.TextPrimary
+                            )
+                            Text(
+                                "Out: ${ByteFormat.bytes(liveTraffic.sessionUpBytes)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = OpenBoxColors.TextSecondary
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                "↓ ${ByteFormat.speed(liveTraffic.downSpeedBps)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = OpenBoxColors.Connected
+                            )
+                            Text(
+                                "In: ${ByteFormat.bytes(liveTraffic.sessionDownBytes)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = OpenBoxColors.TextSecondary
+                            )
+                        }
                     }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            "↓ ${ByteFormat.speed(liveTraffic.downSpeedBps)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = OpenBoxColors.Connected
-                        )
-                        Text(
-                            "In: ${ByteFormat.bytes(liveTraffic.sessionDownBytes)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = OpenBoxColors.TextSecondary
-                        )
+
+                    CalmHairline()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Exit IP", style = MaterialTheme.typography.labelSmall, color = OpenBoxColors.TextMuted)
+                            Text(
+                                text = liveTraffic.exitIp.ifBlank { "Checking…" },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (liveTraffic.exitIp.isNotBlank()) OpenBoxColors.Connected else OpenBoxColors.TextSecondary
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("Endpoint", style = MaterialTheme.typography.labelSmall, color = OpenBoxColors.TextMuted)
+                            val fallbackEp = activeProfile?.let { "${it.server}:${it.port}" }.orEmpty()
+                            Text(
+                                text = liveTraffic.endpointAddr.ifBlank { fallbackEp },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = OpenBoxColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(20.dp))
 
             PrimaryPillButton(
                 text = when {
@@ -315,7 +353,7 @@ fun HomeScreen(
             )
         }
 
-        Spacer(Modifier.height(34.dp))
+        Spacer(Modifier.height(22.dp))
 
         // Clean hairline navigation rows (no nested cards, no bottom bar)
         CalmHairline()
@@ -358,6 +396,7 @@ fun HomeScreen(
             onClick = onOpenSettings
         )
         CalmHairline()
+        Spacer(Modifier.height(16.dp))
     }
 }
 

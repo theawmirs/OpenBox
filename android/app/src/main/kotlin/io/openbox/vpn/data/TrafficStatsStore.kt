@@ -23,7 +23,9 @@ data class LiveTrafficState(
     val upSpeedBps: Long = 0L,
     val downSpeedBps: Long = 0L,
     val sessionUpBytes: Long = 0L,
-    val sessionDownBytes: Long = 0L
+    val sessionDownBytes: Long = 0L,
+    val exitIp: String = "",
+    val endpointAddr: String = ""
 )
 
 /**

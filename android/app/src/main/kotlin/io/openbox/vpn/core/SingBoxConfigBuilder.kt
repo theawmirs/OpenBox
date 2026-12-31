@@ -42,6 +42,7 @@ data class RoutingOptions(
     val localRuleSetPaths: Map<String, String> = emptyMap(),
     val logOutputPath: String? = null,
     val logLevel: String = "info",
+    val probeHttpPort: Int = 0,
     val geoSiteIrUrl: String = DEFAULT_GEOSITE_IR_URL,
     val geoIpIrUrl: String = DEFAULT_GEOIP_IR_URL,
     val geoSiteAdsUrl: String = DEFAULT_GEOSITE_ADS_URL,
@@ -183,10 +184,24 @@ object SingBoxConfigBuilder {
             logConfig["output"] = opts.logOutputPath
         }
 
+        val inbounds = mutableListOf<Map<String, Any>>(tunInbound)
+        if (opts.probeHttpPort in 1..65535) {
+            inbounds.add(
+                linkedMapOf(
+                    "type" to "http",
+                    "tag" to "probe-in",
+                    "listen" to "127.0.0.1",
+                    "listen_port" to opts.probeHttpPort
+                )
+            )
+            // Always route exit-IP probe through OpenVPN even in Bypass Iran mode.
+            routeRules.add(mapOf("inbound" to listOf("probe-in"), "outbound" to "ovpn-out"))
+        }
+
         val root = linkedMapOf<String, Any>(
             "log" to logConfig,
             "dns" to dnsConfig,
-            "inbounds" to listOf(tunInbound),
+            "inbounds" to inbounds,
             "endpoints" to listOf(buildOpenVpnEndpoint(cfg)),
             "outbounds" to listOf(mapOf("type" to "direct", "tag" to "direct")),
             "route" to routeSection

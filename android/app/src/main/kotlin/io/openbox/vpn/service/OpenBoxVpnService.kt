@@ -46,12 +46,20 @@ class OpenBoxVpnService : VpnService() {
     private var persistedDownTotal: Long = 0L
     private var lastPersistMs: Long = 0L
     private var lastNotifMs: Long = 0L
+    @Volatile
+    private var resolvedServerIp: String = ""
+    @Volatile
+    private var connectedEndpoint: String = ""
+    @Volatile
+    private var exitIp: String = ""
+    private var probePort: Int = 0
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
                 val profileId = intent.getStringExtra(EXTRA_PROFILE_ID).orEmpty()
                 val profileName = intent.getStringExtra(EXTRA_PROFILE_NAME).orEmpty()
+                probePort = intent.getIntExtra(EXTRA_PROBE_PORT, 0)
                 startTunnel(profileId, profileName)
             }
             ACTION_STOP -> stopTunnel(null)
@@ -84,6 +92,9 @@ class OpenBoxVpnService : VpnService() {
         persistedDownTotal = 0L
         lastPersistMs = 0L
         lastNotifMs = 0L
+        resolvedServerIp = ""
+        connectedEndpoint = ""
+        exitIp = ""
         promoteForeground(getString(R.string.app_name), getString(R.string.vpn_connecting), showChronometer = false)
         broadcastState()
         broadcastTraffic()
@@ -157,6 +168,44 @@ class OpenBoxVpnService : VpnService() {
         updateConnectedNotification()
         broadcastState()
         broadcastTraffic()
+        fetchExitIpThroughTunnel()
+    }
+
+    private fun fetchExitIpThroughTunnel() {
+        val port = probePort
+        if (port !in 1..65535) return
+        Thread {
+            val proxy = java.net.Proxy(
+                java.net.Proxy.Type.HTTP,
+                java.net.InetSocketAddress("127.0.0.1", port)
+            )
+            val urls = listOf("https://api.ipify.org", "https://icanhazip.com", "https://ifconfig.me/ip")
+            for (u in urls) {
+                if (currentState != STATE_CONNECTED) return@Thread
+                val ip = runCatching {
+                    val conn = (java.net.URL(u).openConnection(proxy) as java.net.HttpURLConnection).apply {
+                        connectTimeout = 6_000
+                        readTimeout = 6_000
+                        setRequestProperty("User-Agent", "OpenBox/0.3")
+                    }
+                    try {
+                        if (conn.responseCode in 200..299) {
+                            conn.inputStream.bufferedReader().use { it.readText().trim() }
+                        } else {
+                            ""
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                }.getOrDefault("")
+                if (ip.isNotBlank() && ip.length <= 45 && !ip.contains('<') && !ip.contains(' ')) {
+                    exitIp = ip
+                    broadcastLog("Exit IP: $ip")
+                    broadcastTraffic()
+                    return@Thread
+                }
+            }
+        }.start()
     }
 
     private fun updateConnectedNotification() {
@@ -184,6 +233,9 @@ class OpenBoxVpnService : VpnService() {
         flushTrafficDelta()
         curUpSpeed = 0L
         curDownSpeed = 0L
+        exitIp = ""
+        connectedEndpoint = ""
+        resolvedServerIp = ""
         logTailRunning = false
         engine.stop()
         currentState = if (error.isNullOrBlank()) STATE_DISCONNECTED else STATE_ERROR
@@ -281,7 +333,26 @@ class OpenBoxVpnService : VpnService() {
                                 val utf8 = String(line.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8)
                                 if (utf8.isNotBlank()) {
                                     broadcastLog(utf8)
-                                    if (utf8.contains("tunnel established") && currentState == STATE_CONNECTING) {
+                                    val lookupMarker = "dns: lookup succeed for "
+                                    val lookupIdx = utf8.indexOf(lookupMarker)
+                                    if (lookupIdx >= 0 && resolvedServerIp.isEmpty()) {
+                                        val after = utf8.substring(lookupIdx + lookupMarker.length)
+                                        val ipsPart = after.substringAfter(": ", "").trim()
+                                        val firstIp = ipsPart.split(' ').firstOrNull { it.contains('.') || it.contains(':') }.orEmpty()
+                                        if (firstIp.isNotEmpty()) resolvedServerIp = firstIp
+                                    }
+                                    val estMarker = "tunnel established to "
+                                    val estIdx = utf8.indexOf(estMarker)
+                                    if (estIdx >= 0 && currentState == STATE_CONNECTING) {
+                                        val target = utf8.substring(estIdx + estMarker.length)
+                                            .substringBefore(" over ")
+                                            .trim()
+                                        val port = target.substringAfterLast(':', "")
+                                        connectedEndpoint = if (resolvedServerIp.isNotEmpty() && port.isNotEmpty()) {
+                                            "$resolvedServerIp:$port"
+                                        } else {
+                                            target
+                                        }
                                         Handler(Looper.getMainLooper()).post {
                                             if (currentState == STATE_CONNECTING && logTailRunning) {
                                                 markConnected()
@@ -318,6 +389,8 @@ class OpenBoxVpnService : VpnService() {
             putExtra(EXTRA_DOWN_SPEED, curDownSpeed)
             putExtra(EXTRA_UP_TOTAL, curUpTotal)
             putExtra(EXTRA_DOWN_TOTAL, curDownTotal)
+            putExtra(EXTRA_EXIT_IP, exitIp)
+            putExtra(EXTRA_ENDPOINT_ADDR, connectedEndpoint)
         }
         sendBroadcast(intent)
     }
@@ -352,6 +425,9 @@ class OpenBoxVpnService : VpnService() {
         const val EXTRA_DOWN_SPEED = "down_speed"
         const val EXTRA_UP_TOTAL = "up_total"
         const val EXTRA_DOWN_TOTAL = "down_total"
+        const val EXTRA_EXIT_IP = "exit_ip"
+        const val EXTRA_ENDPOINT_ADDR = "endpoint_addr"
+        const val EXTRA_PROBE_PORT = "probe_port"
         const val EXTRA_LOG_LINE = "log_line"
 
         const val STATE_DISCONNECTED = "disconnected"
