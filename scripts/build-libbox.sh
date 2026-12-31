@@ -41,6 +41,10 @@ fi
 
 cd "${BUILD_DIR}"
 
+echo "Inspecting sing-box build tooling..."
+ls -la cmd/internal 2>/dev/null || true
+grep -n "lib_android\|build_libbox\|sing-ffi" Makefile 2>/dev/null | head -n 20 || true
+
 if [[ -f "cmd/internal/build_libbox/main.go" ]]; then
   echo "Building via sing-box cmd/internal/build_libbox..."
   go run ./cmd/internal/build_libbox -target android
@@ -48,8 +52,17 @@ if [[ -f "cmd/internal/build_libbox/main.go" ]]; then
   if [[ -n "${FOUND_AAR}" ]]; then
     cp -f "${FOUND_AAR}" "${OUT_DIR}/libbox.aar"
   fi
+elif grep -q "lib_android:" Makefile 2>/dev/null && command -v make >/dev/null 2>&1; then
+  echo "Building via make lib_android..."
+  OUT="${OUT_DIR}" make lib_android
+  if [[ ! -f "${OUT_DIR}/libbox.aar" ]]; then
+    FOUND_AAR="$(find "${BUILD_DIR}" -name "libbox.aar" -type f | head -n 1)"
+    if [[ -n "${FOUND_AAR}" ]]; then
+      cp -f "${FOUND_AAR}" "${OUT_DIR}/libbox.aar"
+    fi
+  fi
 else
-  echo "cmd/internal/build_libbox not found; falling back to gomobile bind..."
+  echo "Building via sagernet/gomobile bind..."
   go install github.com/sagernet/gomobile/cmd/gomobile@latest
   go install github.com/sagernet/gomobile/cmd/gobind@latest
   export PATH="$(go env GOPATH)/bin:${PATH}"
