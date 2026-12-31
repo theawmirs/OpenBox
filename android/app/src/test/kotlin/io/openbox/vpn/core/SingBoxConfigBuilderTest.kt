@@ -69,7 +69,7 @@ class SingBoxConfigBuilderTest {
         assertEquals("8.8.8.8", dnsServers[1].asJsonObject.get("server").asString)
 
         val route = root.getAsJsonObject("route")
-        assertEquals("dns-direct", route.get("default_domain_resolver").asString)
+        assertEquals("dns-local", route.get("default_domain_resolver").asString)
         assertEquals("ovpn-out", route.get("final").asString)
         val ruleSets = route.getAsJsonArray("rule_set")
         assertNotNull(ruleSets)

@@ -183,12 +183,16 @@ func BuildSingBoxConfig(cfg *Config, opts SingBoxOptions) ([]byte, error) {
 			"tag":    "dns-direct",
 			"server": opts.DirectDNS,
 		},
+		{
+			"type": "local",
+			"tag":  "dns-local",
+		},
 	}
 
 	routeSection := map[string]any{
 		"rules":                   routeRules,
 		"auto_detect_interface":   true,
-		"default_domain_resolver": "dns-direct",
+		"default_domain_resolver": "dns-local",
 		"final":                   "ovpn-out",
 	}
 	if len(ruleSets) > 0 {

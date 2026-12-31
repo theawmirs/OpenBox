@@ -40,6 +40,8 @@ data class RoutingOptions(
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.OFF,
     val splitTunnelPackages: List<String> = emptyList(),
     val localRuleSetPaths: Map<String, String> = emptyMap(),
+    val logOutputPath: String? = null,
+    val logLevel: String = "info",
     val geoSiteIrUrl: String = DEFAULT_GEOSITE_IR_URL,
     val geoIpIrUrl: String = DEFAULT_GEOIP_IR_URL,
     val geoSiteAdsUrl: String = DEFAULT_GEOSITE_ADS_URL,
@@ -147,6 +149,10 @@ object SingBoxConfigBuilder {
                 "type" to "udp",
                 "tag" to "dns-direct",
                 "server" to opts.directDns.ifBlank { "8.8.8.8" }
+            ),
+            linkedMapOf<String, Any>(
+                "type" to "local",
+                "tag" to "dns-local"
             )
         )
 
@@ -162,15 +168,23 @@ object SingBoxConfigBuilder {
         val routeSection = linkedMapOf<String, Any>(
             "rules" to routeRules,
             "auto_detect_interface" to true,
-            "default_domain_resolver" to "dns-direct",
+            "default_domain_resolver" to "dns-local",
             "final" to "ovpn-out"
         )
         if (ruleSets.isNotEmpty()) {
             routeSection["rule_set"] = ruleSets
         }
 
+        val logConfig = linkedMapOf<String, Any>(
+            "level" to opts.logLevel.ifBlank { "info" },
+            "timestamp" to true
+        )
+        if (!opts.logOutputPath.isNullOrBlank()) {
+            logConfig["output"] = opts.logOutputPath
+        }
+
         val root = linkedMapOf<String, Any>(
-            "log" to linkedMapOf("level" to "info", "timestamp" to true),
+            "log" to logConfig,
             "dns" to dnsConfig,
             "inbounds" to listOf(tunInbound),
             "endpoints" to listOf(buildOpenVpnEndpoint(cfg)),

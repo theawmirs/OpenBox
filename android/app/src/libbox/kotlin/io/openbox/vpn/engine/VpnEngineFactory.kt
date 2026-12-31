@@ -13,6 +13,7 @@ import io.nekohasekai.libbox.BridgeSession
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.ConnectionOwner
+import io.nekohasekai.libbox.ExchangeContext
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LocalDNSTransport
@@ -30,8 +31,11 @@ import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import java.io.File
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.UnknownHostException
 import java.net.NetworkInterface as JavaNetworkInterface
 import java.util.Collections
 
@@ -149,6 +153,7 @@ private class AndroidPlatformAdapter(
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var lastIfKey: String = ""
     private var currentUnderlyingNetwork: Network? = null
+    private var loggedInterfacesOnce: Boolean = false
 
     override fun autoDetectInterfaceControl(fd: Int) {
         if (!vpnService.protect(fd)) {
@@ -319,29 +324,114 @@ private class AndroidPlatformAdapter(
 
     override fun getInterfaces(): NetworkInterfaceIterator {
         val result = mutableListOf<LibboxNetworkInterface>()
-        val rawInterfaces = runCatching {
-            Collections.list(JavaNetworkInterface.getNetworkInterfaces())
-        }.getOrDefault(emptyList())
+        val seenNames = mutableSetOf<String>()
 
-        for (ni in rawInterfaces) {
-            if (!ni.isUp || ni.isLoopback || ni.name.startsWith("tun")) continue
-            val addrs = ni.interfaceAddresses
-                .mapNotNull { ia ->
-                    val host = ia.address?.hostAddress?.substringBefore('%') ?: return@mapNotNull null
-                    "$host/${ia.networkPrefixLength}"
-                }
-            if (addrs.isEmpty()) continue
+        // Prefer Android ConnectivityManager + LinkProperties (SELinux-safe on Android 14/15/16).
+        @Suppress("DEPRECATION")
+        val networks = runCatching { connectivity.allNetworks.toList() }.getOrDefault(emptyList())
+        for (net in networks) {
+            val caps = connectivity.getNetworkCapabilities(net) ?: continue
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+            val lp = connectivity.getLinkProperties(net) ?: continue
+            val ifName = lp.interfaceName ?: continue
+            if (ifName.startsWith("tun") || !seenNames.add(ifName)) continue
+
+            val javaNi = runCatching { JavaNetworkInterface.getByName(ifName) }.getOrNull()
+            val ifIndex = javaNi?.index ?: continue
+            val addrList = lp.linkAddresses.mapNotNull { la ->
+                val host = la.address?.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+                "$host/${la.prefixLength}"
+            }
+            if (addrList.isEmpty()) continue
+
+            val dnsList = lp.dnsServers.mapNotNull { it.hostAddress?.substringBefore('%') }
+            val gwList = lp.routes
+                .filter { it.isDefaultRoute && it.hasGateway() }
+                .mapNotNull { it.gateway?.hostAddress?.substringBefore('%') }
+                .distinct()
+
+            var flags = IFF_UP or IFF_RUNNING
+            val isP2p = runCatching { javaNi.isPointToPoint }.getOrDefault(false)
+            flags = flags or if (isP2p) IFF_POINTOPOINT else (IFF_BROADCAST or IFF_MULTICAST)
+            if (runCatching { javaNi.isLoopback }.getOrDefault(false)) flags = flags or IFF_LOOPBACK
+
+            val ifType = when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
+                else -> guessInterfaceType(ifName)
+            }
+            val mtuVal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && lp.mtu > 0) {
+                lp.mtu
+            } else {
+                runCatching { javaNi.mtu }.getOrDefault(1500).takeIf { it > 0 } ?: 1500
+            }
+            val isMetered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+
             val entry = LibboxNetworkInterface().apply {
-                index = ni.index
-                name = ni.name
-                mtu = runCatching { ni.mtu }.getOrDefault(1500)
-                addresses = ListStringIterator(addrs)
-                type = guessInterfaceType(ni.name)
-                metered = false
+                index = ifIndex
+                name = ifName
+                mtu = mtuVal
+                addresses = ListStringIterator(addrList)
+                this.flags = flags
+                type = ifType
+                if (dnsList.isNotEmpty()) setDNSServer(ListStringIterator(dnsList))
+                if (gwList.isNotEmpty()) setGateway(ListStringIterator(gwList))
+                metered = isMetered
             }
             result.add(entry)
         }
+
+        // Fallback if ConnectivityManager returned nothing (rare OEM quirk).
+        if (result.isEmpty()) {
+            val rawInterfaces = runCatching {
+                Collections.list(JavaNetworkInterface.getNetworkInterfaces())
+            }.getOrDefault(emptyList())
+
+            for (ni in rawInterfaces) {
+                if (!ni.isUp || ni.isLoopback || ni.name.startsWith("tun")) continue
+                val addrs = ni.interfaceAddresses.mapNotNull { ia ->
+                    val host = ia.address?.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+                    "$host/${ia.networkPrefixLength}"
+                }
+                if (addrs.isEmpty()) continue
+                var flags = IFF_UP or IFF_RUNNING
+                flags = flags or if (runCatching { ni.isPointToPoint }.getOrDefault(false)) {
+                    IFF_POINTOPOINT
+                } else {
+                    IFF_BROADCAST or IFF_MULTICAST
+                }
+                result.add(
+                    LibboxNetworkInterface().apply {
+                        index = ni.index
+                        name = ni.name
+                        mtu = runCatching { ni.mtu }.getOrDefault(1500).takeIf { it > 0 } ?: 1500
+                        addresses = ListStringIterator(addrs)
+                        this.flags = flags
+                        type = guessInterfaceType(ni.name)
+                        metered = false
+                    }
+                )
+            }
+        }
+
+        if (!loggedInterfacesOnce) {
+            loggedInterfacesOnce = true
+            val summary = result.joinToString { "${it.name}(idx=${it.index},flags=${it.flags},type=${it.type})" }
+            callbacks.onLog("Interfaces: [$summary]")
+        }
         return ListNetworkInterfaceIterator(result)
+    }
+
+    companion object {
+        // Linux net/if.h IFF_* flags required by sing-box InterfaceFinder
+        private const val IFF_UP = 1 shl 0
+        private const val IFF_BROADCAST = 1 shl 1
+        private const val IFF_LOOPBACK = 1 shl 3
+        private const val IFF_POINTOPOINT = 1 shl 4
+        private const val IFF_RUNNING = 1 shl 6
+        private const val IFF_MULTICAST = 1 shl 12
     }
 
     private fun guessInterfaceType(name: String): Int = when {
@@ -392,7 +482,43 @@ private class AndroidPlatformAdapter(
 
     override fun includeAllNetworks(): Boolean = false
 
-    override fun localDNSTransport(): LocalDNSTransport? = null
+    override fun localDNSTransport(): LocalDNSTransport = object : LocalDNSTransport {
+        override fun raw(): Boolean = false
+
+        override fun exchange(ctx: ExchangeContext, message: ByteArray) {
+            ctx.errorCode(2) // SERVFAIL — raw mode disabled
+        }
+
+        override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
+            try {
+                val net = currentUnderlyingNetwork
+                val resolved = if (net != null) {
+                    net.getAllByName(domain)
+                } else {
+                    InetAddress.getAllByName(domain)
+                }
+                val filtered = when (network) {
+                    "ip4" -> resolved.filterIsInstance<Inet4Address>()
+                    "ip6" -> resolved.filterIsInstance<Inet6Address>()
+                    else -> resolved.toList()
+                }.mapNotNull { it.hostAddress?.substringBefore('%') }.distinct()
+
+                if (filtered.isEmpty()) {
+                    callbacks.onLog("LocalDNS $domain ($network) -> NXDOMAIN")
+                    ctx.errorCode(3)
+                } else {
+                    callbacks.onLog("LocalDNS $domain ($network) -> ${filtered.joinToString(",")}")
+                    ctx.success(filtered.joinToString("\n"))
+                }
+            } catch (_: UnknownHostException) {
+                callbacks.onLog("LocalDNS $domain ($network) -> unknown host")
+                ctx.errorCode(3)
+            } catch (t: Throwable) {
+                callbacks.onLog("LocalDNS $domain ($network) error: ${t.message}")
+                ctx.errorCode(2)
+            }
+        }
+    }
 
     override fun startNeighborMonitor(listener: NeighborUpdateListener) = Unit
 

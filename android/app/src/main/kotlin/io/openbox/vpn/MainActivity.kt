@@ -67,6 +67,9 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) {
                     viewModel.messages.collect { snackbar.showSnackbar(it) }
                 }
+                LaunchedEffect(Unit) {
+                    viewModel.promptEditProfile.collect { editTarget = it }
+                }
 
                 val notifPermission = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission()

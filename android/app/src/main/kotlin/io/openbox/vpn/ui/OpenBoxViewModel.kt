@@ -73,6 +73,9 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    private val _promptEditProfile = MutableSharedFlow<OpenBoxProfile>(extraBufferCapacity = 4)
+    val promptEditProfile: SharedFlow<OpenBoxProfile> = _promptEditProfile.asSharedFlow()
+
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -175,6 +178,9 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
             }
             appendLog("Imported profile: ${profile.name} (${profile.server}:${profile.port})")
             _messages.tryEmit("Imported: ${profile.name}")
+            if (cfg.authUserPass && (cfg.username.isBlank() || cfg.password.isBlank())) {
+                _promptEditProfile.tryEmit(profile)
+            }
             true
         } catch (t: Throwable) {
             appendLog("Import failed: ${t.message}")
@@ -320,11 +326,18 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun buildActiveSingBoxJson(profile: OpenBoxProfile): String {
+    fun buildActiveSingBoxJson(profile: OpenBoxProfile, includeFileLog: Boolean = false): String {
         RuleSetManager.ensureBundled(app)
         val cfg = OvpnUriCodec.decode(profile.ovpnUri)
         val localPaths = RuleSetManager.localPaths(app)
-        return SingBoxConfigBuilder.build(cfg, _settings.value.toRoutingOptions(localPaths))
+        val base = _settings.value.toRoutingOptions(localPaths)
+        val opts = if (includeFileLog) {
+            val logPath = File(app.filesDir, OpenBoxVpnService.LOG_FILE_NAME).absolutePath
+            base.copy(logOutputPath = logPath, logLevel = "debug")
+        } else {
+            base
+        }
+        return SingBoxConfigBuilder.build(cfg, opts)
     }
 
     fun updateRuleSets() {
@@ -359,7 +372,7 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         try {
-            val json = buildActiveSingBoxJson(profile)
+            val json = buildActiveSingBoxJson(profile, includeFileLog = true)
             File(app.filesDir, OpenBoxVpnService.CONFIG_FILE_NAME).writeText(json)
             appendLog("Starting tunnel for ${profile.name} (${profile.server}:${profile.port})...")
             val intent = Intent(app, OpenBoxVpnService::class.java).apply {

@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import io.openbox.vpn.MainActivity
 import io.openbox.vpn.R
@@ -23,6 +25,8 @@ import java.io.File
 class OpenBoxVpnService : VpnService() {
 
     private val engine: VpnEngine = VpnEngineFactory.create()
+    @Volatile
+    private var logTailRunning: Boolean = false
     private var currentState: String = STATE_DISCONNECTED
     private var currentProfileId: String = ""
     private var currentProfileName: String = ""
@@ -67,6 +71,7 @@ class OpenBoxVpnService : VpnService() {
             return
         }
         val json = configFile.readText()
+        startLogTail()
 
         Thread {
             engine.start(
@@ -96,6 +101,7 @@ class OpenBoxVpnService : VpnService() {
         if (!error.isNullOrBlank()) {
             broadcastLog("ERROR: $error")
         }
+        logTailRunning = false
         engine.stop()
         currentState = if (error.isNullOrBlank()) STATE_DISCONNECTED else STATE_ERROR
         lastError = error.orEmpty()
@@ -161,6 +167,47 @@ class OpenBoxVpnService : VpnService() {
         sendBroadcast(intent)
     }
 
+    private fun startLogTail() {
+        logTailRunning = false
+        val logFile = File(filesDir, LOG_FILE_NAME)
+        logFile.parentFile?.mkdirs()
+        runCatching { logFile.writeText("") }
+        logTailRunning = true
+        Thread {
+            var offset = 0L
+            while (logTailRunning) {
+                runCatching {
+                    if (logFile.exists() && logFile.length() > offset) {
+                        java.io.RandomAccessFile(logFile, "r").use { raf ->
+                            raf.seek(offset)
+                            var line = raf.readLine()
+                            while (line != null) {
+                                val utf8 = String(line.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8)
+                                if (utf8.isNotBlank()) {
+                                    broadcastLog(utf8)
+                                    val termIdx = utf8.indexOf("client terminated:")
+                                    if (termIdx >= 0 && currentState != STATE_DISCONNECTED) {
+                                        val reason = utf8.substring(termIdx).trim()
+                                        logTailRunning = false
+                                        Handler(Looper.getMainLooper()).post {
+                                            if (currentState != STATE_DISCONNECTED && currentState != STATE_ERROR) {
+                                                stopTunnel(reason)
+                                            }
+                                        }
+                                        return@Thread
+                                    }
+                                }
+                                line = raf.readLine()
+                            }
+                            offset = raf.filePointer
+                        }
+                    }
+                }
+                Thread.sleep(400L)
+            }
+        }.start()
+    }
+
     private fun broadcastLog(line: String) {
         val intent = Intent(ACTION_LOG).apply {
             setPackage(packageName)
@@ -171,6 +218,7 @@ class OpenBoxVpnService : VpnService() {
 
     companion object {
         const val CONFIG_FILE_NAME = "active_config.json"
+        const val LOG_FILE_NAME = "sing-box/openbox.log"
         const val CHANNEL_ID = "openbox_vpn_channel"
         const val NOTIF_ID = 1001
 

@@ -43,6 +43,11 @@ class SettingsRepository(private val context: Context) {
         else -> stored
     }
 
+    private fun migrateLegacyDirectDns(stored: String?): String = when {
+        stored.isNullOrBlank() || stored == "223.5.5.5" -> "8.8.8.8"
+        else -> stored
+    }
+
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { p ->
         AppSettings(
             routingMode = RoutingMode.fromId(p[Keys.ROUTING_MODE] ?: RoutingMode.BYPASS_IRAN.id),
@@ -50,7 +55,7 @@ class SettingsRepository(private val context: Context) {
             splitDns = p[Keys.SPLIT_DNS] ?: true,
             enableIpv6 = p[Keys.ENABLE_IPV6] ?: false,
             remoteDns = p[Keys.REMOTE_DNS] ?: "1.1.1.1",
-            directDns = p[Keys.DIRECT_DNS] ?: "8.8.8.8",
+            directDns = migrateLegacyDirectDns(p[Keys.DIRECT_DNS]),
             directDomainsText = p[Keys.DIRECT_DOMAINS] ?: "",
             proxyDomainsText = p[Keys.PROXY_DOMAINS] ?: "",
             directCidrsText = p[Keys.DIRECT_CIDRS] ?: "",
@@ -73,7 +78,7 @@ class SettingsRepository(private val context: Context) {
                 splitDns = p[Keys.SPLIT_DNS] ?: true,
                 enableIpv6 = p[Keys.ENABLE_IPV6] ?: false,
                 remoteDns = p[Keys.REMOTE_DNS] ?: "1.1.1.1",
-                directDns = p[Keys.DIRECT_DNS] ?: "8.8.8.8",
+                directDns = migrateLegacyDirectDns(p[Keys.DIRECT_DNS]),
                 directDomainsText = p[Keys.DIRECT_DOMAINS] ?: "",
                 proxyDomainsText = p[Keys.PROXY_DOMAINS] ?: "",
                 directCidrsText = p[Keys.DIRECT_CIDRS] ?: "",
