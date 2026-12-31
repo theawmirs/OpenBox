@@ -54,6 +54,15 @@ if (-not (Test-Path (Join-Path $BuildDir ".git"))) {
 
 Push-Location $BuildDir
 try {
+  $GoModLine = Select-String -Path "go.mod" -Pattern "github\.com/sagernet/gomobile\s+(\S+)" | Select-Object -First 1
+  $GomobileVer = if ($GoModLine) { $GoModLine.Matches[0].Groups[1].Value } else { "latest" }
+  Write-Host "Installing github.com/sagernet/gomobile@$GomobileVer & gobind..."
+  go install "github.com/sagernet/gomobile/cmd/gomobile@$GomobileVer"
+  go install "github.com/sagernet/gomobile/cmd/gobind@$GomobileVer"
+  $GoBin = Join-Path (go env GOPATH).Trim() "bin"
+  $env:PATH = "$GoBin;$env:PATH"
+  gomobile init
+
   if (Test-Path "cmd\internal\build_libbox\main.go") {
     Write-Host "Building via sing-box cmd/internal/build_libbox..."
     go run ./cmd/internal/build_libbox -target android
@@ -64,11 +73,6 @@ try {
     }
   } else {
     Write-Host "cmd/internal/build_libbox not found; falling back to gomobile bind..."
-    go install github.com/sagernet/gomobile/cmd/gomobile@latest
-    go install github.com/sagernet/gomobile/cmd/gobind@latest
-    $GoBin = Join-Path (go env GOPATH).Trim() "bin"
-    $env:PATH = "$GoBin;$env:PATH"
-    gomobile init
     gomobile bind -v `
       -target="android/arm64,android/arm,android/amd64" `
       -androidapi 24 `

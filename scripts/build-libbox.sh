@@ -45,7 +45,18 @@ echo "Inspecting sing-box build tooling..."
 ls -la cmd/internal 2>/dev/null || true
 grep -n "lib_android\|build_libbox\|sing-ffi" Makefile 2>/dev/null | head -n 20 || true
 
+GOMOBILE_VER="$(grep 'github.com/sagernet/gomobile ' go.mod | awk '{print $2}' || true)"
+GOMOBILE_VER="${GOMOBILE_VER:-latest}"
+echo "Installing github.com/sagernet/gomobile@${GOMOBILE_VER} & gobind..."
+go install "github.com/sagernet/gomobile/cmd/gomobile@${GOMOBILE_VER}"
+go install "github.com/sagernet/gomobile/cmd/gobind@${GOMOBILE_VER}"
+export PATH="$(go env GOPATH)/bin:${PATH}"
+which gomobile gobind
+gomobile init
+
 if [[ -f "cmd/internal/build_libbox/main.go" ]]; then
+  echo "=== cmd/internal/build_libbox/main.go tags check ==="
+  grep -n "with_openvpn\|sharedTags\|defaultTags\|-tags" cmd/internal/build_libbox/main.go cmd/internal/build_shared/*.go 2>/dev/null | head -n 30 || true
   echo "Building via sing-box cmd/internal/build_libbox..."
   go run ./cmd/internal/build_libbox -target android
   FOUND_AAR="$(find "${BUILD_DIR}" -name "libbox.aar" -type f | head -n 1)"
@@ -63,10 +74,6 @@ elif grep -q "lib_android:" Makefile 2>/dev/null && command -v make >/dev/null 2
   fi
 else
   echo "Building via sagernet/gomobile bind..."
-  go install github.com/sagernet/gomobile/cmd/gomobile@latest
-  go install github.com/sagernet/gomobile/cmd/gobind@latest
-  export PATH="$(go env GOPATH)/bin:${PATH}"
-  gomobile init
   gomobile bind -v \
     -target="android/arm64,android/arm,android/amd64" \
     -androidapi 24 \
