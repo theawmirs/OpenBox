@@ -1,0 +1,382 @@
+package io.openbox.vpn.ui
+
+import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
+import android.graphics.drawable.Drawable
+import android.os.Build
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import io.openbox.vpn.OpenBoxApp
+import io.openbox.vpn.core.OvpnParser
+import io.openbox.vpn.core.OvpnUriCodec
+import io.openbox.vpn.core.PingTester
+import io.openbox.vpn.core.SingBoxConfigBuilder
+import io.openbox.vpn.data.AppSettings
+import io.openbox.vpn.data.OpenBoxProfile
+import io.openbox.vpn.data.SubscriptionFetcher
+import io.openbox.vpn.data.SubscriptionItem
+import io.openbox.vpn.data.VpnConnectionState
+import io.openbox.vpn.service.OpenBoxVpnService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+data class InstalledAppItem(
+    val packageName: String,
+    val label: String,
+    val isSystem: Boolean,
+    val icon: Drawable?
+)
+
+class OpenBoxViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as OpenBoxApp
+    private val store = app.profileStore
+    private val settingsRepo = app.settingsRepository
+
+    private val _profiles = MutableStateFlow<List<OpenBoxProfile>>(emptyList())
+    val profiles: StateFlow<List<OpenBoxProfile>> = _profiles.asStateFlow()
+
+    private val _subscriptions = MutableStateFlow<List<SubscriptionItem>>(emptyList())
+    val subscriptions: StateFlow<List<SubscriptionItem>> = _subscriptions.asStateFlow()
+
+    private val _settings = MutableStateFlow(AppSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    private val _vpnState = MutableStateFlow<VpnConnectionState>(VpnConnectionState.Disconnected)
+    val vpnState: StateFlow<VpnConnectionState> = _vpnState.asStateFlow()
+
+    private val _logs = MutableStateFlow<List<String>>(emptyList())
+    val logs: StateFlow<List<String>> = _logs.asStateFlow()
+
+    private val _installedApps = MutableStateFlow<List<InstalledAppItem>>(emptyList())
+    val installedApps: StateFlow<List<InstalledAppItem>> = _installedApps.asStateFlow()
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    private val statusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                OpenBoxVpnService.ACTION_STATE_CHANGED -> {
+                    val state = intent.getStringExtra(OpenBoxVpnService.EXTRA_STATE)
+                    val id = intent.getStringExtra(OpenBoxVpnService.EXTRA_PROFILE_ID).orEmpty()
+                    val name = intent.getStringExtra(OpenBoxVpnService.EXTRA_PROFILE_NAME).orEmpty()
+                    val since = intent.getLongExtra(OpenBoxVpnService.EXTRA_SINCE_MS, 0L)
+                    val error = intent.getStringExtra(OpenBoxVpnService.EXTRA_ERROR).orEmpty()
+                    _vpnState.value = when (state) {
+                        OpenBoxVpnService.STATE_CONNECTING -> VpnConnectionState.Connecting(name)
+                        OpenBoxVpnService.STATE_CONNECTED -> VpnConnectionState.Connected(id, name, since)
+                        OpenBoxVpnService.STATE_ERROR -> VpnConnectionState.Error(error.ifBlank { "VPN error" })
+                        else -> VpnConnectionState.Disconnected
+                    }
+                }
+                OpenBoxVpnService.ACTION_LOG -> {
+                    val line = intent.getStringExtra(OpenBoxVpnService.EXTRA_LOG_LINE).orEmpty()
+                    if (line.isNotEmpty()) appendLog(line)
+                }
+            }
+        }
+    }
+
+    init {
+        val filter = IntentFilter().apply {
+            addAction(OpenBoxVpnService.ACTION_STATE_CHANGED)
+            addAction(OpenBoxVpnService.ACTION_LOG)
+        }
+        ContextCompat.registerReceiver(app, statusReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+
+        viewModelScope.launch {
+            settingsRepo.settingsFlow.collect { _settings.value = it }
+        }
+        reloadData()
+        queryServiceStatus()
+    }
+
+    override fun onCleared() {
+        runCatching { app.unregisterReceiver(statusReceiver) }
+        super.onCleared()
+    }
+
+    fun reloadData() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val loadedProfiles = store.getAllProfiles()
+            val loadedSubs = store.getAllSubscriptions()
+            _profiles.value = loadedProfiles
+            _subscriptions.value = loadedSubs
+            if (_settings.value.activeProfileId == null && loadedProfiles.isNotEmpty()) {
+                selectProfile(loadedProfiles.first().id)
+            }
+        }
+    }
+
+    fun selectProfile(id: String) {
+        viewModelScope.launch {
+            settingsRepo.update { it.copy(activeProfileId = id) }
+        }
+    }
+
+    fun importText(raw: String, fallbackName: String = "Imported"): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            _messages.tryEmit("Input is empty")
+            return false
+        }
+        return try {
+            val cfg = if (OvpnUriCodec.isOvpnUri(trimmed)) {
+                OvpnUriCodec.decode(trimmed)
+            } else {
+                OvpnParser.parse(trimmed).also {
+                    if (it.name.isBlank()) it.name = fallbackName
+                }
+            }
+            if (cfg.remotes.isEmpty()) {
+                _messages.tryEmit("No remote server found in config")
+                return false
+            }
+            if (cfg.name.isBlank()) cfg.name = cfg.primaryRemote()
+            val canonicalUri = OvpnUriCodec.encode(cfg)
+            val first = cfg.remotes.first()
+            val profile = OpenBoxProfile(
+                id = UUID.randomUUID().toString(),
+                name = cfg.name,
+                group = cfg.group.ifBlank { "Default" },
+                server = first.host,
+                port = first.port,
+                proto = first.proto,
+                ovpnUri = canonicalUri
+            )
+            viewModelScope.launch(Dispatchers.IO) {
+                store.upsertProfile(profile)
+                val all = store.getAllProfiles()
+                _profiles.value = all
+                settingsRepo.update { it.copy(activeProfileId = profile.id) }
+            }
+            appendLog("Imported profile: ${profile.name} (${profile.server}:${profile.port})")
+            _messages.tryEmit("Imported: ${profile.name}")
+            true
+        } catch (t: Throwable) {
+            appendLog("Import failed: ${t.message}")
+            _messages.tryEmit("Import failed: ${t.message}")
+            false
+        }
+    }
+
+    fun updateProfileMeta(
+        profile: OpenBoxProfile,
+        newName: String,
+        newGroup: String,
+        newUser: String,
+        newPass: String
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val cfg = OvpnUriCodec.decode(profile.ovpnUri)
+                cfg.name = newName.trim().ifBlank { profile.name }
+                cfg.group = newGroup.trim().ifBlank { "Default" }
+                cfg.username = newUser
+                cfg.password = newPass
+                val updated = profile.copy(
+                    name = cfg.name,
+                    group = cfg.group,
+                    ovpnUri = OvpnUriCodec.encode(cfg)
+                )
+                store.upsertProfile(updated)
+                _profiles.value = store.getAllProfiles()
+                _messages.tryEmit("Saved ${updated.name}")
+            } catch (t: Throwable) {
+                _messages.tryEmit("Save failed: ${t.message}")
+            }
+        }
+    }
+
+    fun deleteProfile(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            store.deleteProfile(id)
+            val all = store.getAllProfiles()
+            _profiles.value = all
+            if (_settings.value.activeProfileId == id) {
+                settingsRepo.update { it.copy(activeProfileId = all.firstOrNull()?.id) }
+            }
+        }
+    }
+
+    fun pingAll() {
+        val current = _profiles.value
+        if (current.isEmpty()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                current.map { p ->
+                    async {
+                        val ms = PingTester.measureTcpMs(p.server, p.port)
+                        withContext(Dispatchers.IO) { store.updateLatency(p.id, ms) }
+                    }
+                }.awaitAll()
+                _profiles.value = withContext(Dispatchers.IO) { store.getAllProfiles() }
+                _messages.tryEmit("Latency test finished")
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun addSubscription(name: String, url: String) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isEmpty()) {
+            _messages.tryEmit("Subscription URL is empty")
+            return
+        }
+        val item = SubscriptionItem(
+            id = UUID.randomUUID().toString(),
+            name = name.trim().ifBlank { "Subscription" },
+            url = cleanUrl
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            store.upsertSubscription(item)
+            _subscriptions.value = store.getAllSubscriptions()
+            refreshSubscription(item)
+        }
+    }
+
+    fun deleteSubscription(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            store.deleteSubscription(id)
+            _subscriptions.value = store.getAllSubscriptions()
+            _profiles.value = store.getAllProfiles()
+        }
+    }
+
+    fun refreshSubscription(item: SubscriptionItem) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val result = SubscriptionFetcher.fetch(item)
+                val updated = item.copy(
+                    name = result.name?.takeIf { it.isNotBlank() } ?: item.name,
+                    lastUpdatedAt = System.currentTimeMillis(),
+                    profileCount = result.profiles.size
+                )
+                withContext(Dispatchers.IO) {
+                    store.replaceProfilesForSubscription(item.id, result.profiles)
+                    store.upsertSubscription(updated)
+                    _subscriptions.value = store.getAllSubscriptions()
+                    _profiles.value = store.getAllProfiles()
+                }
+                appendLog("Updated subscription '${updated.name}': ${result.profiles.size} profile(s)")
+                _messages.tryEmit("Updated ${updated.name}: ${result.profiles.size} profiles")
+            } catch (t: Throwable) {
+                appendLog("Subscription error (${item.name}): ${t.message}")
+                _messages.tryEmit("Subscription failed: ${t.message}")
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        viewModelScope.launch {
+            settingsRepo.update(transform)
+        }
+    }
+
+    fun loadInstalledAppsIfNeeded() {
+        if (_installedApps.value.isNotEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val pm = app.packageManager
+            val apps = pm.getInstalledApplications(0)
+                .filter { it.packageName != app.packageName }
+                .map { info ->
+                    InstalledAppItem(
+                        packageName = info.packageName,
+                        label = pm.getApplicationLabel(info).toString(),
+                        isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
+                        icon = runCatching { pm.getApplicationIcon(info) }.getOrNull()
+                    )
+                }
+                .sortedBy { it.label.lowercase() }
+            _installedApps.value = apps
+        }
+    }
+
+    fun buildActiveSingBoxJson(profile: OpenBoxProfile): String {
+        val cfg = OvpnUriCodec.decode(profile.ovpnUri)
+        return SingBoxConfigBuilder.build(cfg, _settings.value.toRoutingOptions())
+    }
+
+    fun exportRawOvpn(profile: OpenBoxProfile): String =
+        OvpnParser.render(OvpnUriCodec.decode(profile.ovpnUri))
+
+    fun readCredentials(profile: OpenBoxProfile): Pair<String, String> = runCatching {
+        val cfg = OvpnUriCodec.decode(profile.ovpnUri)
+        cfg.username to cfg.password
+    }.getOrDefault("" to "")
+
+    fun connectActiveProfile() {
+        val activeId = _settings.value.activeProfileId
+        val profile = _profiles.value.firstOrNull { it.id == activeId }
+            ?: _profiles.value.firstOrNull()
+        if (profile == null) {
+            _messages.tryEmit("Import a profile first")
+            return
+        }
+        try {
+            val json = buildActiveSingBoxJson(profile)
+            File(app.filesDir, OpenBoxVpnService.CONFIG_FILE_NAME).writeText(json)
+            appendLog("Starting tunnel for ${profile.name} (${profile.server}:${profile.port})...")
+            val intent = Intent(app, OpenBoxVpnService::class.java).apply {
+                action = OpenBoxVpnService.ACTION_START
+                putExtra(OpenBoxVpnService.EXTRA_PROFILE_ID, profile.id)
+                putExtra(OpenBoxVpnService.EXTRA_PROFILE_NAME, profile.name)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                app.startForegroundService(intent)
+            } else {
+                app.startService(intent)
+            }
+        } catch (t: Throwable) {
+            appendLog("Failed to build config: ${t.message}")
+            _messages.tryEmit("Config error: ${t.message}")
+        }
+    }
+
+    fun disconnect() {
+        val intent = Intent(app, OpenBoxVpnService::class.java).apply {
+            action = OpenBoxVpnService.ACTION_STOP
+        }
+        app.startService(intent)
+    }
+
+    fun clearLogs() {
+        _logs.value = emptyList()
+    }
+
+    fun appendLog(line: String) {
+        val next = (_logs.value + line).takeLast(300)
+        _logs.value = next
+    }
+
+    private fun queryServiceStatus() {
+        val intent = Intent(app, OpenBoxVpnService::class.java).apply {
+            action = OpenBoxVpnService.ACTION_QUERY_STATUS
+        }
+        runCatching { app.startService(intent) }
+    }
+}

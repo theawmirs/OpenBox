@@ -1,0 +1,295 @@
+package io.openbox.vpn.core
+
+import com.google.gson.GsonBuilder
+
+enum class RoutingMode(val id: String, val label: String) {
+    GLOBAL("global", "Global (Proxy All)"),
+    BYPASS_LAN("bypass-lan", "Bypass LAN"),
+    BYPASS_IRAN("bypass-iran", "Bypass LAN & Iran"),
+    CUSTOM("custom", "Custom Rules");
+
+    companion object {
+        fun fromId(id: String): RoutingMode =
+            entries.firstOrNull { it.id == id } ?: BYPASS_IRAN
+    }
+}
+
+enum class SplitTunnelMode(val id: String, val label: String) {
+    OFF("off", "All Apps"),
+    INCLUDE("include", "Only Selected Apps"),
+    EXCLUDE("exclude", "Bypass Selected Apps");
+
+    companion object {
+        fun fromId(id: String): SplitTunnelMode =
+            entries.firstOrNull { it.id == id } ?: OFF
+    }
+}
+
+data class RoutingOptions(
+    val mode: RoutingMode = RoutingMode.BYPASS_IRAN,
+    val blockAds: Boolean = false,
+    val splitDns: Boolean = true,
+    val remoteDns: String = "1.1.1.1",
+    val directDns: String = "223.5.5.5",
+    val directDomains: List<String> = emptyList(),
+    val proxyDomains: List<String> = emptyList(),
+    val directCidrs: List<String> = emptyList(),
+    val proxyCidrs: List<String> = emptyList(),
+    val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.OFF,
+    val splitTunnelPackages: List<String> = emptyList(),
+    val geoSiteIrUrl: String = DEFAULT_GEOSITE_IR_URL,
+    val geoIpIrUrl: String = DEFAULT_GEOIP_IR_URL,
+    val geoSiteAdsUrl: String = DEFAULT_GEOSITE_ADS_URL,
+    val geoSitePrivateUrl: String = DEFAULT_GEOSITE_PRIVATE_URL
+) {
+    companion object {
+        const val DEFAULT_GEOSITE_IR_URL =
+            "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-ir.srs"
+        const val DEFAULT_GEOIP_IR_URL =
+            "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ir.srs"
+        const val DEFAULT_GEOSITE_ADS_URL =
+            "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs"
+        const val DEFAULT_GEOSITE_PRIVATE_URL =
+            "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-private.srs"
+    }
+}
+
+/**
+ * Generates sing-box 1.14+ JSON configs using the native openvpn-client endpoint,
+ * gvisor TUN stack, typed DNS servers, binary .srs rule sets, and modern route actions.
+ */
+object SingBoxConfigBuilder {
+    private val gson = GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create()
+
+    fun build(cfg: OvpnConfig, opts: RoutingOptions = RoutingOptions()): String {
+        require(cfg.remotes.isNotEmpty()) { "OpenVPN config has no remote endpoint" }
+
+        val tunInbound = linkedMapOf<String, Any>(
+            "type" to "tun",
+            "tag" to "tun-in",
+            "address" to listOf("172.18.0.1/30", "fdfe:dcba:9876::1/126"),
+            "auto_route" to true,
+            "strict_route" to true,
+            "stack" to "gvisor"
+        )
+        when (opts.splitTunnelMode) {
+            SplitTunnelMode.INCLUDE -> if (opts.splitTunnelPackages.isNotEmpty()) {
+                tunInbound["include_package"] = opts.splitTunnelPackages.sorted()
+            }
+            SplitTunnelMode.EXCLUDE -> if (opts.splitTunnelPackages.isNotEmpty()) {
+                tunInbound["exclude_package"] = opts.splitTunnelPackages.sorted()
+            }
+            SplitTunnelMode.OFF -> Unit
+        }
+
+        val ruleSets = mutableListOf<Map<String, Any>>()
+        val routeRules = mutableListOf<Map<String, Any>>(
+            mapOf("action" to "sniff", "sniffer" to listOf("http", "tls", "quic", "dns")),
+            mapOf("protocol" to "dns", "action" to "hijack-dns")
+        )
+        val dnsRules = mutableListOf<Map<String, Any>>()
+
+        if (opts.blockAds) {
+            ruleSets.add(remoteSrs("geosite-ads", opts.geoSiteAdsUrl))
+            routeRules.add(mapOf("rule_set" to listOf("geosite-ads"), "action" to "reject"))
+            dnsRules.add(mapOf("rule_set" to listOf("geosite-ads"), "action" to "reject"))
+        }
+
+        // Custom proxy rules take priority over bypass rules.
+        addDomainRule(opts.proxyDomains, "ovpn-out", "dns-remote", opts.splitDns, routeRules, dnsRules)
+        val cleanProxyCidrs = opts.proxyCidrs.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanProxyCidrs.isNotEmpty()) {
+            routeRules.add(mapOf("ip_cidr" to cleanProxyCidrs, "outbound" to "ovpn-out"))
+        }
+
+        addDomainRule(opts.directDomains, "direct", "dns-direct", opts.splitDns, routeRules, dnsRules)
+        val cleanDirectCidrs = opts.directCidrs.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanDirectCidrs.isNotEmpty()) {
+            routeRules.add(mapOf("ip_cidr" to cleanDirectCidrs, "outbound" to "direct"))
+        }
+
+        if (opts.mode == RoutingMode.BYPASS_LAN || opts.mode == RoutingMode.BYPASS_IRAN) {
+            ruleSets.add(remoteSrs("geosite-private", opts.geoSitePrivateUrl))
+            routeRules.add(mapOf("ip_is_private" to true, "outbound" to "direct"))
+            routeRules.add(mapOf("rule_set" to listOf("geosite-private"), "outbound" to "direct"))
+            if (opts.splitDns) {
+                dnsRules.add(mapOf("rule_set" to listOf("geosite-private"), "server" to "dns-direct"))
+            }
+        }
+
+        if (opts.mode == RoutingMode.BYPASS_IRAN) {
+            ruleSets.add(remoteSrs("geosite-ir", opts.geoSiteIrUrl))
+            ruleSets.add(remoteSrs("geoip-ir", opts.geoIpIrUrl))
+            routeRules.add(mapOf("rule_set" to listOf("geosite-ir", "geoip-ir"), "outbound" to "direct"))
+            if (opts.splitDns) {
+                dnsRules.add(mapOf("rule_set" to listOf("geosite-ir"), "server" to "dns-direct"))
+            }
+        }
+
+        val dnsServers = listOf(
+            linkedMapOf<String, Any>(
+                "type" to "udp",
+                "tag" to "dns-remote",
+                "server" to opts.remoteDns.ifBlank { "1.1.1.1" },
+                "detour" to "ovpn-out"
+            ),
+            linkedMapOf<String, Any>(
+                "type" to "udp",
+                "tag" to "dns-direct",
+                "server" to opts.directDns.ifBlank { "223.5.5.5" }
+            )
+        )
+
+        val routeSection = linkedMapOf<String, Any>(
+            "rules" to routeRules,
+            "auto_detect_interface" to true,
+            "default_domain_resolver" to "dns-direct",
+            "final" to "ovpn-out"
+        )
+        if (ruleSets.isNotEmpty()) {
+            routeSection["rule_set"] = ruleSets
+        }
+
+        val root = linkedMapOf<String, Any>(
+            "log" to linkedMapOf("level" to "info", "timestamp" to true),
+            "dns" to linkedMapOf(
+                "servers" to dnsServers,
+                "rules" to dnsRules,
+                "final" to "dns-remote"
+            ),
+            "inbounds" to listOf(tunInbound),
+            "endpoints" to listOf(buildOpenVpnEndpoint(cfg)),
+            "outbounds" to listOf(mapOf("type" to "direct", "tag" to "direct")),
+            "route" to routeSection
+        )
+        return gson.toJson(root)
+    }
+
+    private fun buildOpenVpnEndpoint(cfg: OvpnConfig): Map<String, Any> {
+        val mode = if (cfg.secret.isNotBlank() && cfg.ca.isBlank() && cfg.cert.isBlank()) {
+            "static-key"
+        } else {
+            "tls"
+        }
+        val ep = linkedMapOf<String, Any>(
+            "type" to "openvpn-client",
+            "tag" to "ovpn-out",
+            "mode" to mode
+        )
+
+        if (cfg.remotes.size == 1) {
+            val r = cfg.remotes[0]
+            ep["server"] = r.host
+            ep["server_port"] = r.port
+            ep["network"] = r.proto
+        } else {
+            ep["servers"] = cfg.remotes.map { r ->
+                linkedMapOf("server" to r.host, "server_port" to r.port, "network" to r.proto)
+            }
+            if (cfg.remoteRandom) ep["remote_random"] = true
+        }
+
+        if (cfg.username.isNotEmpty()) ep["username"] = cfg.username
+        if (cfg.password.isNotEmpty()) ep["password"] = cfg.password
+        if (cfg.cipher.isNotEmpty()) ep["cipher"] = cfg.cipher
+        if (cfg.dataCiphers.isNotEmpty()) ep["data_ciphers"] = cfg.dataCiphers
+        if (cfg.dataCiphersFallback.isNotEmpty()) ep["data_ciphers_fallback"] = cfg.dataCiphersFallback
+        if (cfg.auth.isNotEmpty()) ep["auth"] = cfg.auth
+        if (cfg.mssFixDisabled) {
+            ep["mss_fix_disabled"] = true
+        } else if (cfg.mssFix > 0) {
+            ep["mss_fix"] = cfg.mssFix
+        }
+        if (cfg.fragment > 0) ep["fragment"] = cfg.fragment
+        if (cfg.compLzo.isNotEmpty()) ep["compression_lzo"] = cfg.compLzo
+        if (cfg.compress.isNotEmpty()) ep["compression"] = cfg.compress
+        if (cfg.allowCompression.isNotEmpty()) ep["allow_compression"] = cfg.allowCompression
+
+        if (mode == "static-key") {
+            ep["static_key"] = splitLines(cfg.secret)
+            if (cfg.keyDirection.isNotEmpty()) ep["key_direction"] = cfg.keyDirection
+            return ep
+        }
+
+        val tlsCfg = linkedMapOf<String, Any>()
+        if (cfg.ca.isNotBlank()) tlsCfg["certificate"] = splitLines(cfg.ca)
+        if (cfg.cert.isNotBlank()) tlsCfg["client_certificate"] = splitLines(cfg.cert)
+        if (cfg.key.isNotBlank()) tlsCfg["client_key"] = splitLines(cfg.key)
+        if (cfg.tlsVersionMin.isNotEmpty()) tlsCfg["version_min"] = cfg.tlsVersionMin
+        if (cfg.tlsVersionMax.isNotEmpty()) tlsCfg["version_max"] = cfg.tlsVersionMax
+        if (cfg.remoteCertTls.isNotEmpty()) tlsCfg["remote_certificate_tls"] = cfg.remoteCertTls
+
+        when {
+            cfg.tlsCryptV2.isNotBlank() -> tlsCfg["control_wrap"] = linkedMapOf(
+                "type" to "tls-crypt-v2",
+                "key" to splitLines(cfg.tlsCryptV2)
+            )
+            cfg.tlsCrypt.isNotBlank() -> tlsCfg["control_wrap"] = linkedMapOf(
+                "type" to "tls-crypt",
+                "key" to splitLines(cfg.tlsCrypt)
+            )
+            cfg.tlsAuth.isNotBlank() -> {
+                val cw = linkedMapOf<String, Any>(
+                    "type" to "tls-auth",
+                    "key" to splitLines(cfg.tlsAuth)
+                )
+                if (cfg.keyDirection.isNotEmpty()) cw["direction"] = cfg.keyDirection
+                tlsCfg["control_wrap"] = cw
+            }
+        }
+        if (tlsCfg.isNotEmpty()) {
+            ep["tls"] = tlsCfg
+        }
+        return ep
+    }
+
+    /**
+     * Supports v2rayNG-style domain matcher prefixes:
+     * - `full:example.com` -> exact `domain`
+     * - `keyword:google`   -> `domain_keyword`
+     * - `domain:ir` or bare `ir` -> `domain_suffix`
+     */
+    private fun addDomainRule(
+        rawEntries: List<String>,
+        outbound: String,
+        dnsServer: String,
+        splitDns: Boolean,
+        routeRules: MutableList<Map<String, Any>>,
+        dnsRules: MutableList<Map<String, Any>>
+    ) {
+        val exact = mutableListOf<String>()
+        val suffix = mutableListOf<String>()
+        val keyword = mutableListOf<String>()
+        for (raw in rawEntries) {
+            val e = raw.trim().lowercase()
+            if (e.isEmpty() || e.startsWith("#")) continue
+            when {
+                e.startsWith("full:") -> exact.add(e.removePrefix("full:").trim())
+                e.startsWith("keyword:") -> keyword.add(e.removePrefix("keyword:").trim())
+                e.startsWith("domain:") -> suffix.add(e.removePrefix("domain:").trim())
+                else -> suffix.add(e)
+            }
+        }
+        val match = linkedMapOf<String, Any>()
+        if (exact.isNotEmpty()) match["domain"] = exact
+        if (suffix.isNotEmpty()) match["domain_suffix"] = suffix
+        if (keyword.isNotEmpty()) match["domain_keyword"] = keyword
+        if (match.isEmpty()) return
+
+        routeRules.add(LinkedHashMap(match).apply { put("outbound", outbound) })
+        if (splitDns) {
+            dnsRules.add(LinkedHashMap(match).apply { put("server", dnsServer) })
+        }
+    }
+
+    private fun remoteSrs(tag: String, url: String): Map<String, Any> = linkedMapOf(
+        "tag" to tag,
+        "type" to "remote",
+        "format" to "binary",
+        "url" to url,
+        "download_detour" to "direct"
+    )
+
+    private fun splitLines(s: String): List<String> =
+        OvpnParser.normalizeNewlines(s).trim().split('\n').map { it.trim() }
+}

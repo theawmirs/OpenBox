@@ -1,0 +1,2 @@
+# Place compiled libbox.aar here (from GitHub Actions or scripts/build-libbox.{sh,ps1}).
+# Gradle automatically detects libs/libbox.aar and enables src/libbox instead of src/stub.

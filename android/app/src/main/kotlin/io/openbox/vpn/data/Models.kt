@@ -1,0 +1,70 @@
+package io.openbox.vpn.data
+
+import io.openbox.vpn.core.RoutingMode
+import io.openbox.vpn.core.RoutingOptions
+import io.openbox.vpn.core.SplitTunnelMode
+
+data class OpenBoxProfile(
+    val id: String,
+    val name: String,
+    val group: String,
+    val server: String,
+    val port: Int,
+    val proto: String,
+    val ovpnUri: String,
+    val subscriptionId: String? = null,
+    val lastLatencyMs: Int? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class SubscriptionItem(
+    val id: String,
+    val name: String,
+    val url: String,
+    val lastUpdatedAt: Long = 0L,
+    val profileCount: Int = 0
+)
+
+sealed class VpnConnectionState {
+    data object Disconnected : VpnConnectionState()
+    data class Connecting(val profileName: String) : VpnConnectionState()
+    data class Connected(val profileId: String, val profileName: String, val sinceMs: Long) : VpnConnectionState()
+    data class Error(val message: String) : VpnConnectionState()
+}
+
+data class AppSettings(
+    val routingMode: RoutingMode = RoutingMode.BYPASS_IRAN,
+    val blockAds: Boolean = false,
+    val splitDns: Boolean = true,
+    val remoteDns: String = "1.1.1.1",
+    val directDns: String = "223.5.5.5",
+    val directDomainsText: String = "",
+    val proxyDomainsText: String = "",
+    val directCidrsText: String = "",
+    val proxyCidrsText: String = "",
+    val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.OFF,
+    val splitTunnelPackages: Set<String> = emptySet(),
+    val geoSiteIrUrl: String = RoutingOptions.DEFAULT_GEOSITE_IR_URL,
+    val geoIpIrUrl: String = RoutingOptions.DEFAULT_GEOIP_IR_URL,
+    val geoSiteAdsUrl: String = RoutingOptions.DEFAULT_GEOSITE_ADS_URL,
+    val geoSitePrivateUrl: String = RoutingOptions.DEFAULT_GEOSITE_PRIVATE_URL,
+    val activeProfileId: String? = null
+) {
+    fun toRoutingOptions(): RoutingOptions = RoutingOptions(
+        mode = routingMode,
+        blockAds = blockAds,
+        splitDns = splitDns,
+        remoteDns = remoteDns.trim().ifBlank { "1.1.1.1" },
+        directDns = directDns.trim().ifBlank { "223.5.5.5" },
+        directDomains = directDomainsText.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") },
+        proxyDomains = proxyDomainsText.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") },
+        directCidrs = directCidrsText.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") },
+        proxyCidrs = proxyCidrsText.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") },
+        splitTunnelMode = splitTunnelMode,
+        splitTunnelPackages = splitTunnelPackages.toList(),
+        geoSiteIrUrl = geoSiteIrUrl.trim().ifBlank { RoutingOptions.DEFAULT_GEOSITE_IR_URL },
+        geoIpIrUrl = geoIpIrUrl.trim().ifBlank { RoutingOptions.DEFAULT_GEOIP_IR_URL },
+        geoSiteAdsUrl = geoSiteAdsUrl.trim().ifBlank { RoutingOptions.DEFAULT_GEOSITE_ADS_URL },
+        geoSitePrivateUrl = geoSitePrivateUrl.trim().ifBlank { RoutingOptions.DEFAULT_GEOSITE_PRIVATE_URL }
+    )
+}

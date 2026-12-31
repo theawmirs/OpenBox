@@ -1,0 +1,29 @@
+# OS / Editor
+.DS_Store
+Thumbs.db
+.idea/
+*.iml
+.vscode/
+
+# Go
+tools/openbox-cli/openbox-cli
+tools/openbox-cli/openbox-cli.exe
+tools/openbox-cli/dist/
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/captures/
+android/*.keystore
+android/*.jks
+*.apk
+*.aab
+
+# Generated libbox artifact (keep .gitkeep)
+android/app/libs/*.aar
+!android/app/libs/.gitkeep
+
+# Temporary build clones
+.build-tmp/

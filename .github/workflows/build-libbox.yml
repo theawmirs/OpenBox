@@ -1,0 +1,64 @@
+name: Build libbox.aar
+
+on:
+  workflow_dispatch:
+    inputs:
+      sing_box_version:
+        description: "sing-box tag or branch (must be >= v1.14.0 for native OpenVPN)"
+        required: true
+        default: "v1.14.12"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/build-libbox.yml"
+      - "scripts/build-libbox.sh"
+
+jobs:
+  build-libbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Clone sing-box source
+        env:
+          SING_BOX_VERSION: ${{ inputs.sing_box_version || 'v1.14.12' }}
+        run: |
+          mkdir -p .build-tmp
+          git clone --depth 1 --branch "${SING_BOX_VERSION}" https://github.com/SagerNet/sing-box.git .build-tmp/sing-box
+
+      - name: Set up Go (matched to sing-box go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: .build-tmp/sing-box/go.mod
+          cache: false
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK 28
+        run: sdkmanager "ndk;28.2.13676358" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Build libbox.aar with OpenVPN support
+        env:
+          SING_BOX_VERSION: ${{ inputs.sing_box_version || 'v1.14.12' }}
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/28.2.13676358
+        run: |
+          chmod +x ./scripts/build-libbox.sh
+          ./scripts/build-libbox.sh
+
+      - name: Upload libbox.aar artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libbox-aar
+          path: android/app/libs/libbox.aar
+          retention-days: 30
