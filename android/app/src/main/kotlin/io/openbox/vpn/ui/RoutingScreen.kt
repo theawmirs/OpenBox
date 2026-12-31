@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -27,10 +29,13 @@ import io.openbox.vpn.data.AppSettings
 @Composable
 fun RoutingScreen(
     settings: AppSettings,
+    isBusy: Boolean,
+    onUpdateRuleSets: () -> Unit,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(title = { Text("Routing & DNS") })
+        if (isBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 
         Column(
             modifier = Modifier
@@ -69,6 +74,12 @@ fun RoutingScreen(
                 subtitle = "Resolve bypassed/Iran domains via direct DNS, others through OpenVPN.",
                 checked = settings.splitDns,
                 onChecked = { v -> onUpdate { it.copy(splitDns = v) } }
+            )
+            ToggleRow(
+                title = "Enable IPv6",
+                subtitle = "Keep off for IPv4-only OpenVPN servers to prevent reconnect loops.",
+                checked = settings.enableIpv6,
+                onChecked = { v -> onUpdate { it.copy(enableIpv6 = v) } }
             )
 
             HorizontalDivider()
@@ -137,7 +148,19 @@ fun RoutingScreen(
             )
 
             HorizontalDivider()
-            Text("Rule-Set (.srs) URLs", style = MaterialTheme.typography.titleSmall)
+            Text("Rule-Set (.srs) Files (Bundled Offline)", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "Bundled inside the app so VPN starts offline without downloading from GitHub.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Button(
+                onClick = onUpdateRuleSets,
+                enabled = !isBusy,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Update Rule Sets Online")
+            }
             OutlinedTextField(
                 value = settings.geoSiteIrUrl,
                 onValueChange = { v -> onUpdate { it.copy(geoSiteIrUrl = v) } },

@@ -36,8 +36,9 @@ data class AppSettings(
     val routingMode: RoutingMode = RoutingMode.BYPASS_IRAN,
     val blockAds: Boolean = false,
     val splitDns: Boolean = true,
+    val enableIpv6: Boolean = false,
     val remoteDns: String = "1.1.1.1",
-    val directDns: String = "223.5.5.5",
+    val directDns: String = "8.8.8.8",
     val directDomainsText: String = "",
     val proxyDomainsText: String = "",
     val directCidrsText: String = "",
@@ -50,18 +51,20 @@ data class AppSettings(
     val geoSitePrivateUrl: String = RoutingOptions.DEFAULT_GEOSITE_PRIVATE_URL,
     val activeProfileId: String? = null
 ) {
-    fun toRoutingOptions(): RoutingOptions = RoutingOptions(
+    fun toRoutingOptions(localRuleSetPaths: Map<String, String> = emptyMap()): RoutingOptions = RoutingOptions(
         mode = routingMode,
         blockAds = blockAds,
         splitDns = splitDns,
+        enableIpv6 = enableIpv6,
         remoteDns = remoteDns.trim().ifBlank { "1.1.1.1" },
-        directDns = directDns.trim().ifBlank { "223.5.5.5" },
+        directDns = directDns.trim().ifBlank { "8.8.8.8" },
         directDomains = directDomainsText.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") },
         proxyDomains = proxyDomainsText.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") },
         directCidrs = directCidrsText.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") },
         proxyCidrs = proxyCidrsText.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") },
         splitTunnelMode = splitTunnelMode,
         splitTunnelPackages = splitTunnelPackages.toList(),
+        localRuleSetPaths = localRuleSetPaths,
         geoSiteIrUrl = geoSiteIrUrl.trim().ifBlank { RoutingOptions.DEFAULT_GEOSITE_IR_URL },
         geoIpIrUrl = geoIpIrUrl.trim().ifBlank { RoutingOptions.DEFAULT_GEOIP_IR_URL },
         geoSiteAdsUrl = geoSiteAdsUrl.trim().ifBlank { RoutingOptions.DEFAULT_GEOSITE_ADS_URL },

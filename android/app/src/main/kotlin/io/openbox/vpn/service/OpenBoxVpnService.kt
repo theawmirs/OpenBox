@@ -93,6 +93,9 @@ class OpenBoxVpnService : VpnService() {
     }
 
     private fun stopTunnel(error: String?) {
+        if (!error.isNullOrBlank()) {
+            broadcastLog("ERROR: $error")
+        }
         engine.stop()
         currentState = if (error.isNullOrBlank()) STATE_DISCONNECTED else STATE_ERROR
         lastError = error.orEmpty()

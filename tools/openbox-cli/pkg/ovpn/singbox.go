@@ -26,8 +26,8 @@ type SingBoxOptions struct {
 }
 
 const (
-	DefaultGeoSiteIRURL      = "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-ir.srs"
-	DefaultGeoIPIRURL        = "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ir.srs"
+	DefaultGeoSiteIRURL      = "https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geosite-ir.srs"
+	DefaultGeoIPIRURL        = "https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geoip-ir.srs"
 	DefaultGeoSiteAdsURL     = "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs"
 	DefaultGeoSitePrivateURL = "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-private.srs"
 )
@@ -48,7 +48,7 @@ func BuildSingBoxConfig(cfg *Config, opts SingBoxOptions) ([]byte, error) {
 		opts.RemoteDNS = "1.1.1.1"
 	}
 	if opts.DirectDNS == "" {
-		opts.DirectDNS = "223.5.5.5"
+		opts.DirectDNS = "8.8.8.8"
 	}
 	if opts.GeoSiteIRURL == "" {
 		opts.GeoSiteIRURL = DefaultGeoSiteIRURL

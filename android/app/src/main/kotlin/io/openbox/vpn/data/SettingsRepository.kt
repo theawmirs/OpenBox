@@ -20,6 +20,7 @@ class SettingsRepository(private val context: Context) {
         val ROUTING_MODE = stringPreferencesKey("routing_mode")
         val BLOCK_ADS = booleanPreferencesKey("block_ads")
         val SPLIT_DNS = booleanPreferencesKey("split_dns")
+        val ENABLE_IPV6 = booleanPreferencesKey("enable_ipv6")
         val REMOTE_DNS = stringPreferencesKey("remote_dns")
         val DIRECT_DNS = stringPreferencesKey("direct_dns")
         val DIRECT_DOMAINS = stringPreferencesKey("direct_domains")
@@ -35,20 +36,28 @@ class SettingsRepository(private val context: Context) {
         val ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
     }
 
+    private fun migrateLegacyIrUrl(stored: String?): String = when {
+        stored.isNullOrBlank() -> RoutingOptions.DEFAULT_GEOSITE_IR_URL
+        stored == "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-ir.srs" ->
+            RoutingOptions.DEFAULT_GEOSITE_IR_URL
+        else -> stored
+    }
+
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { p ->
         AppSettings(
             routingMode = RoutingMode.fromId(p[Keys.ROUTING_MODE] ?: RoutingMode.BYPASS_IRAN.id),
             blockAds = p[Keys.BLOCK_ADS] ?: false,
             splitDns = p[Keys.SPLIT_DNS] ?: true,
+            enableIpv6 = p[Keys.ENABLE_IPV6] ?: false,
             remoteDns = p[Keys.REMOTE_DNS] ?: "1.1.1.1",
-            directDns = p[Keys.DIRECT_DNS] ?: "223.5.5.5",
+            directDns = p[Keys.DIRECT_DNS] ?: "8.8.8.8",
             directDomainsText = p[Keys.DIRECT_DOMAINS] ?: "",
             proxyDomainsText = p[Keys.PROXY_DOMAINS] ?: "",
             directCidrsText = p[Keys.DIRECT_CIDRS] ?: "",
             proxyCidrsText = p[Keys.PROXY_CIDRS] ?: "",
             splitTunnelMode = SplitTunnelMode.fromId(p[Keys.SPLIT_TUNNEL_MODE] ?: SplitTunnelMode.OFF.id),
             splitTunnelPackages = p[Keys.SPLIT_TUNNEL_PKGS] ?: emptySet(),
-            geoSiteIrUrl = p[Keys.GEOSITE_IR_URL] ?: RoutingOptions.DEFAULT_GEOSITE_IR_URL,
+            geoSiteIrUrl = migrateLegacyIrUrl(p[Keys.GEOSITE_IR_URL]),
             geoIpIrUrl = p[Keys.GEOIP_IR_URL] ?: RoutingOptions.DEFAULT_GEOIP_IR_URL,
             geoSiteAdsUrl = p[Keys.GEOSITE_ADS_URL] ?: RoutingOptions.DEFAULT_GEOSITE_ADS_URL,
             geoSitePrivateUrl = p[Keys.GEOSITE_PRIVATE_URL] ?: RoutingOptions.DEFAULT_GEOSITE_PRIVATE_URL,
@@ -62,15 +71,16 @@ class SettingsRepository(private val context: Context) {
                 routingMode = RoutingMode.fromId(p[Keys.ROUTING_MODE] ?: RoutingMode.BYPASS_IRAN.id),
                 blockAds = p[Keys.BLOCK_ADS] ?: false,
                 splitDns = p[Keys.SPLIT_DNS] ?: true,
+                enableIpv6 = p[Keys.ENABLE_IPV6] ?: false,
                 remoteDns = p[Keys.REMOTE_DNS] ?: "1.1.1.1",
-                directDns = p[Keys.DIRECT_DNS] ?: "223.5.5.5",
+                directDns = p[Keys.DIRECT_DNS] ?: "8.8.8.8",
                 directDomainsText = p[Keys.DIRECT_DOMAINS] ?: "",
                 proxyDomainsText = p[Keys.PROXY_DOMAINS] ?: "",
                 directCidrsText = p[Keys.DIRECT_CIDRS] ?: "",
                 proxyCidrsText = p[Keys.PROXY_CIDRS] ?: "",
                 splitTunnelMode = SplitTunnelMode.fromId(p[Keys.SPLIT_TUNNEL_MODE] ?: SplitTunnelMode.OFF.id),
                 splitTunnelPackages = p[Keys.SPLIT_TUNNEL_PKGS] ?: emptySet(),
-                geoSiteIrUrl = p[Keys.GEOSITE_IR_URL] ?: RoutingOptions.DEFAULT_GEOSITE_IR_URL,
+                geoSiteIrUrl = migrateLegacyIrUrl(p[Keys.GEOSITE_IR_URL]),
                 geoIpIrUrl = p[Keys.GEOIP_IR_URL] ?: RoutingOptions.DEFAULT_GEOIP_IR_URL,
                 geoSiteAdsUrl = p[Keys.GEOSITE_ADS_URL] ?: RoutingOptions.DEFAULT_GEOSITE_ADS_URL,
                 geoSitePrivateUrl = p[Keys.GEOSITE_PRIVATE_URL] ?: RoutingOptions.DEFAULT_GEOSITE_PRIVATE_URL,
@@ -80,6 +90,7 @@ class SettingsRepository(private val context: Context) {
             p[Keys.ROUTING_MODE] = next.routingMode.id
             p[Keys.BLOCK_ADS] = next.blockAds
             p[Keys.SPLIT_DNS] = next.splitDns
+            p[Keys.ENABLE_IPV6] = next.enableIpv6
             p[Keys.REMOTE_DNS] = next.remoteDns
             p[Keys.DIRECT_DNS] = next.directDns
             p[Keys.DIRECT_DOMAINS] = next.directDomainsText

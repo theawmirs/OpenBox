@@ -29,14 +29,17 @@ data class RoutingOptions(
     val mode: RoutingMode = RoutingMode.BYPASS_IRAN,
     val blockAds: Boolean = false,
     val splitDns: Boolean = true,
+    val enableIpv6: Boolean = false,
+    val tunMtu: Int = 1400,
     val remoteDns: String = "1.1.1.1",
-    val directDns: String = "223.5.5.5",
+    val directDns: String = "8.8.8.8",
     val directDomains: List<String> = emptyList(),
     val proxyDomains: List<String> = emptyList(),
     val directCidrs: List<String> = emptyList(),
     val proxyCidrs: List<String> = emptyList(),
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.OFF,
     val splitTunnelPackages: List<String> = emptyList(),
+    val localRuleSetPaths: Map<String, String> = emptyMap(),
     val geoSiteIrUrl: String = DEFAULT_GEOSITE_IR_URL,
     val geoIpIrUrl: String = DEFAULT_GEOIP_IR_URL,
     val geoSiteAdsUrl: String = DEFAULT_GEOSITE_ADS_URL,
@@ -44,9 +47,9 @@ data class RoutingOptions(
 ) {
     companion object {
         const val DEFAULT_GEOSITE_IR_URL =
-            "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-ir.srs"
+            "https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geosite-ir.srs"
         const val DEFAULT_GEOIP_IR_URL =
-            "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ir.srs"
+            "https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geoip-ir.srs"
         const val DEFAULT_GEOSITE_ADS_URL =
             "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs"
         const val DEFAULT_GEOSITE_PRIVATE_URL =
@@ -64,10 +67,17 @@ object SingBoxConfigBuilder {
     fun build(cfg: OvpnConfig, opts: RoutingOptions = RoutingOptions()): String {
         require(cfg.remotes.isNotEmpty()) { "OpenVPN config has no remote endpoint" }
 
+        val tunAddresses = if (opts.enableIpv6) {
+            listOf("172.18.0.1/30", "fdfe:dcba:9876::1/126")
+        } else {
+            listOf("172.18.0.1/30")
+        }
+
         val tunInbound = linkedMapOf<String, Any>(
             "type" to "tun",
             "tag" to "tun-in",
-            "address" to listOf("172.18.0.1/30", "fdfe:dcba:9876::1/126"),
+            "address" to tunAddresses,
+            "mtu" to opts.tunMtu.coerceIn(1280, 1500),
             "auto_route" to true,
             "strict_route" to true,
             "stack" to "gvisor"
@@ -90,7 +100,7 @@ object SingBoxConfigBuilder {
         val dnsRules = mutableListOf<Map<String, Any>>()
 
         if (opts.blockAds) {
-            ruleSets.add(remoteSrs("geosite-ads", opts.geoSiteAdsUrl))
+            ruleSets.add(buildRuleSet("geosite-ads", opts.geoSiteAdsUrl, opts.localRuleSetPaths))
             routeRules.add(mapOf("rule_set" to listOf("geosite-ads"), "action" to "reject"))
             dnsRules.add(mapOf("rule_set" to listOf("geosite-ads"), "action" to "reject"))
         }
@@ -109,7 +119,7 @@ object SingBoxConfigBuilder {
         }
 
         if (opts.mode == RoutingMode.BYPASS_LAN || opts.mode == RoutingMode.BYPASS_IRAN) {
-            ruleSets.add(remoteSrs("geosite-private", opts.geoSitePrivateUrl))
+            ruleSets.add(buildRuleSet("geosite-private", opts.geoSitePrivateUrl, opts.localRuleSetPaths))
             routeRules.add(mapOf("ip_is_private" to true, "outbound" to "direct"))
             routeRules.add(mapOf("rule_set" to listOf("geosite-private"), "outbound" to "direct"))
             if (opts.splitDns) {
@@ -118,8 +128,8 @@ object SingBoxConfigBuilder {
         }
 
         if (opts.mode == RoutingMode.BYPASS_IRAN) {
-            ruleSets.add(remoteSrs("geosite-ir", opts.geoSiteIrUrl))
-            ruleSets.add(remoteSrs("geoip-ir", opts.geoIpIrUrl))
+            ruleSets.add(buildRuleSet("geosite-ir", opts.geoSiteIrUrl, opts.localRuleSetPaths))
+            ruleSets.add(buildRuleSet("geoip-ir", opts.geoIpIrUrl, opts.localRuleSetPaths))
             routeRules.add(mapOf("rule_set" to listOf("geosite-ir", "geoip-ir"), "outbound" to "direct"))
             if (opts.splitDns) {
                 dnsRules.add(mapOf("rule_set" to listOf("geosite-ir"), "server" to "dns-direct"))
@@ -136,9 +146,18 @@ object SingBoxConfigBuilder {
             linkedMapOf<String, Any>(
                 "type" to "udp",
                 "tag" to "dns-direct",
-                "server" to opts.directDns.ifBlank { "223.5.5.5" }
+                "server" to opts.directDns.ifBlank { "8.8.8.8" }
             )
         )
+
+        val dnsConfig = linkedMapOf<String, Any>(
+            "servers" to dnsServers,
+            "rules" to dnsRules,
+            "final" to "dns-remote"
+        )
+        if (!opts.enableIpv6) {
+            dnsConfig["strategy"] = "ipv4_only"
+        }
 
         val routeSection = linkedMapOf<String, Any>(
             "rules" to routeRules,
@@ -152,11 +171,7 @@ object SingBoxConfigBuilder {
 
         val root = linkedMapOf<String, Any>(
             "log" to linkedMapOf("level" to "info", "timestamp" to true),
-            "dns" to linkedMapOf(
-                "servers" to dnsServers,
-                "rules" to dnsRules,
-                "final" to "dns-remote"
-            ),
+            "dns" to dnsConfig,
             "inbounds" to listOf(tunInbound),
             "endpoints" to listOf(buildOpenVpnEndpoint(cfg)),
             "outbounds" to listOf(mapOf("type" to "direct", "tag" to "direct")),
@@ -282,13 +297,28 @@ object SingBoxConfigBuilder {
         }
     }
 
-    private fun remoteSrs(tag: String, url: String): Map<String, Any> = linkedMapOf(
-        "tag" to tag,
-        "type" to "remote",
-        "format" to "binary",
-        "url" to url,
-        "download_detour" to "direct"
-    )
+    private fun buildRuleSet(
+        tag: String,
+        url: String,
+        localPaths: Map<String, String>
+    ): Map<String, Any> {
+        val localPath = localPaths[tag]
+        if (!localPath.isNullOrBlank()) {
+            return linkedMapOf(
+                "tag" to tag,
+                "type" to "local",
+                "format" to "binary",
+                "path" to localPath
+            )
+        }
+        return linkedMapOf(
+            "tag" to tag,
+            "type" to "remote",
+            "format" to "binary",
+            "url" to url,
+            "download_detour" to "direct"
+        )
+    }
 
     private fun splitLines(s: String): List<String> =
         OvpnParser.normalizeNewlines(s).trim().split('\n').map { it.trim() }

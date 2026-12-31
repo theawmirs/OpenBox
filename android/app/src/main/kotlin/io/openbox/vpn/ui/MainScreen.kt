@@ -87,6 +87,7 @@ fun ProfilesScreen(
     onSelect: (OpenBoxProfile) -> Unit,
     onToggleConnect: () -> Unit,
     onOpenImport: () -> Unit,
+    onOpenLogs: () -> Unit,
     onPingAll: () -> Unit,
     onShare: (OpenBoxProfile) -> Unit,
     onEdit: (OpenBoxProfile) -> Unit,
@@ -106,7 +107,7 @@ fun ProfilesScreen(
                 Column {
                     Text("OpenBox", fontWeight = FontWeight.Bold)
                     Text(
-                        text = if (BuildConfig.HAS_LIBBOX) "sing-box OpenVPN core" else "Preview build (no libbox.aar)",
+                        text = if (BuildConfig.HAS_LIBBOX) "sing-box OpenVPN core • v${BuildConfig.VERSION_NAME}" else "Preview build (no libbox.aar)",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (BuildConfig.HAS_LIBBOX) MaterialTheme.colorScheme.primary else AmberWarn
                     )
@@ -185,7 +186,8 @@ fun ProfilesScreen(
         BottomStatusBar(
             vpnState = vpnState,
             routingLabel = settings.routingMode.label,
-            onToggleConnect = onToggleConnect
+            onToggleConnect = onToggleConnect,
+            onClickStatus = onOpenLogs
         )
     }
 }
@@ -314,7 +316,8 @@ private fun LatencyBadge(latencyMs: Int?) {
 private fun BottomStatusBar(
     vpnState: VpnConnectionState,
     routingLabel: String,
-    onToggleConnect: () -> Unit
+    onToggleConnect: () -> Unit,
+    onClickStatus: () -> Unit
 ) {
     val (statusText, statusColor, isActive) = when (vpnState) {
         VpnConnectionState.Disconnected -> Triple("Disconnected • $routingLabel", MaterialTheme.colorScheme.onSurfaceVariant, false)
@@ -333,21 +336,27 @@ private fun BottomStatusBar(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(statusColor)
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+                    .weight(1f)
+                    .clickable { onClickStatus() },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(statusColor)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(Modifier.width(12.dp))
             FloatingActionButton(
                 onClick = onToggleConnect,

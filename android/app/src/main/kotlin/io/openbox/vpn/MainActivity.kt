@@ -135,6 +135,7 @@ class MainActivity : ComponentActivity() {
                                 onSelect = { viewModel.selectProfile(it.id) },
                                 onToggleConnect = toggleConnect,
                                 onOpenImport = { showImportSheet = true },
+                                onOpenLogs = { activeTab = AppTab.LOGS },
                                 onPingAll = { viewModel.pingAll() },
                                 onShare = { shareTarget = it },
                                 onEdit = { editTarget = it },
@@ -142,6 +143,8 @@ class MainActivity : ComponentActivity() {
                             )
                             AppTab.ROUTING -> RoutingScreen(
                                 settings = settings,
+                                isBusy = isBusy,
+                                onUpdateRuleSets = { viewModel.updateRuleSets() },
                                 onUpdate = { viewModel.updateSettings(it) }
                             )
                             AppTab.APPS -> SplitTunnelScreen(

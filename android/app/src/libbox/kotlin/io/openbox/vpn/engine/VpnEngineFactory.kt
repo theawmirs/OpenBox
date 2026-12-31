@@ -4,6 +4,7 @@ import android.net.ConnectivityManager
 import android.net.IpPrefix
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -146,6 +147,8 @@ private class AndroidPlatformAdapter(
         vpnService.getSystemService(ConnectivityManager::class.java)
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var lastIfKey: String = ""
+    private var currentUnderlyingNetwork: Network? = null
 
     override fun autoDetectInterfaceControl(fd: Int) {
         if (!vpnService.protect(fd)) {
@@ -241,21 +244,43 @@ private class AndroidPlatformAdapter(
         closeDefaultInterfaceMonitor(listener)
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                currentUnderlyingNetwork = network
                 notifyInterface(network, listener)
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                notifyInterface(network, listener)
+                if (currentUnderlyingNetwork == null || network == currentUnderlyingNetwork) {
+                    notifyInterface(network, listener)
+                }
             }
 
             override fun onLost(network: Network) {
-                listener.updateDefaultInterface("", -1, false, false)
+                if (network == currentUnderlyingNetwork) {
+                    currentUnderlyingNetwork = null
+                    lastIfKey = ""
+                    listener.updateDefaultInterface("", -1, false, false)
+                }
             }
         }
         networkCallback = callback
         runCatching {
-            connectivity.registerDefaultNetworkCallback(callback)
-            connectivity.activeNetwork?.let { notifyInterface(it, listener) }
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            connectivity.registerNetworkCallback(request, callback)
+            // Seed initial underlying non-VPN network synchronously
+            @Suppress("DEPRECATION")
+            val seed = connectivity.allNetworks.firstOrNull { net ->
+                val c = connectivity.getNetworkCapabilities(net)
+                c != null &&
+                    c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            }
+            if (seed != null) {
+                currentUnderlyingNetwork = seed
+                notifyInterface(seed, listener)
+            }
         }.onFailure { err ->
             callbacks.onLog("Default network monitor error: ${err.message}")
         }
@@ -264,7 +289,11 @@ private class AndroidPlatformAdapter(
     private fun notifyInterface(network: Network, listener: InterfaceUpdateListener) {
         val lp = connectivity.getLinkProperties(network) ?: return
         val caps = connectivity.getNetworkCapabilities(network)
+        if (caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+            return
+        }
         val ifName = lp.interfaceName ?: return
+        if (ifName.startsWith("tun")) return
         val ifIndex = runCatching { JavaNetworkInterface.getByName(ifName)?.index ?: -1 }.getOrDefault(-1)
         val isExpensive = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         val isConstrained = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM && caps != null) {
@@ -272,12 +301,19 @@ private class AndroidPlatformAdapter(
         } else {
             false
         }
+        // Deduplicate RSSI/bandwidth-only onCapabilitiesChanged events to prevent core reconnect storms.
+        val key = "$ifName|$ifIndex|$isExpensive|$isConstrained"
+        if (key == lastIfKey) return
+        lastIfKey = key
+        callbacks.onLog("Default interface -> $ifName (idx=$ifIndex, metered=$isExpensive)")
         listener.updateDefaultInterface(ifName, ifIndex, isExpensive, isConstrained)
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
         val cb = networkCallback ?: return
         networkCallback = null
+        currentUnderlyingNetwork = null
+        lastIfKey = ""
         runCatching { connectivity.unregisterNetworkCallback(cb) }
     }
 
@@ -288,7 +324,7 @@ private class AndroidPlatformAdapter(
         }.getOrDefault(emptyList())
 
         for (ni in rawInterfaces) {
-            if (!ni.isUp || ni.isLoopback) continue
+            if (!ni.isUp || ni.isLoopback || ni.name.startsWith("tun")) continue
             val addrs = ni.interfaceAddresses
                 .mapNotNull { ia ->
                     val host = ia.address?.hostAddress?.substringBefore('%') ?: return@mapNotNull null

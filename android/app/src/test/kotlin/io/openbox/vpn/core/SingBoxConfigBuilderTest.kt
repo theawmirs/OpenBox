@@ -39,7 +39,11 @@ class SingBoxConfigBuilderTest {
                 proxyDomains = listOf("keyword:telegram"),
                 directCidrs = listOf("10.0.0.0/8"),
                 splitTunnelMode = SplitTunnelMode.EXCLUDE,
-                splitTunnelPackages = listOf("com.example.bank")
+                splitTunnelPackages = listOf("com.example.bank"),
+                localRuleSetPaths = mapOf(
+                    "geosite-ir" to "/data/local/geosite-ir.srs",
+                    "geoip-ir" to "/data/local/geoip-ir.srs"
+                )
             )
         )
 
@@ -53,11 +57,16 @@ class SingBoxConfigBuilderTest {
         val tun = root.getAsJsonArray("inbounds")[0].asJsonObject
         assertEquals("tun", tun.get("type").asString)
         assertEquals("gvisor", tun.get("stack").asString)
+        assertEquals(1400, tun.get("mtu").asInt)
+        assertEquals(1, tun.getAsJsonArray("address").size())
         assertEquals("com.example.bank", tun.getAsJsonArray("exclude_package")[0].asString)
 
-        val dnsServers = root.getAsJsonObject("dns").getAsJsonArray("servers")
+        val dns = root.getAsJsonObject("dns")
+        assertEquals("ipv4_only", dns.get("strategy").asString)
+        val dnsServers = dns.getAsJsonArray("servers")
         assertEquals("udp", dnsServers[0].asJsonObject.get("type").asString)
         assertEquals("ovpn-out", dnsServers[0].asJsonObject.get("detour").asString)
+        assertEquals("8.8.8.8", dnsServers[1].asJsonObject.get("server").asString)
 
         val route = root.getAsJsonObject("route")
         assertEquals("dns-direct", route.get("default_domain_resolver").asString)
@@ -65,6 +74,9 @@ class SingBoxConfigBuilderTest {
         val ruleSets = route.getAsJsonArray("rule_set")
         assertNotNull(ruleSets)
         assertTrue(ruleSets.size() >= 4)
+        val irRule = ruleSets.first { it.asJsonObject.get("tag").asString == "geoip-ir" }.asJsonObject
+        assertEquals("local", irRule.get("type").asString)
+        assertEquals("/data/local/geoip-ir.srs", irRule.get("path").asString)
 
         val rules = route.getAsJsonArray("rules")
         assertEquals("sniff", rules[0].asJsonObject.get("action").asString)

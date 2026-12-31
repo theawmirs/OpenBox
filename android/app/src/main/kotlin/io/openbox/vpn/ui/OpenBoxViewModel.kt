@@ -18,6 +18,7 @@ import io.openbox.vpn.core.PingTester
 import io.openbox.vpn.core.SingBoxConfigBuilder
 import io.openbox.vpn.data.AppSettings
 import io.openbox.vpn.data.OpenBoxProfile
+import io.openbox.vpn.data.RuleSetManager
 import io.openbox.vpn.data.SubscriptionFetcher
 import io.openbox.vpn.data.SubscriptionItem
 import io.openbox.vpn.data.VpnConnectionState
@@ -103,6 +104,9 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
         }
         ContextCompat.registerReceiver(app, statusReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
+        viewModelScope.launch(Dispatchers.IO) {
+            RuleSetManager.ensureBundled(app)
+        }
         viewModelScope.launch {
             settingsRepo.settingsFlow.collect { _settings.value = it }
         }
@@ -317,8 +321,25 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun buildActiveSingBoxJson(profile: OpenBoxProfile): String {
+        RuleSetManager.ensureBundled(app)
         val cfg = OvpnUriCodec.decode(profile.ovpnUri)
-        return SingBoxConfigBuilder.build(cfg, _settings.value.toRoutingOptions())
+        val localPaths = RuleSetManager.localPaths(app)
+        return SingBoxConfigBuilder.build(cfg, _settings.value.toRoutingOptions(localPaths))
+    }
+
+    fun updateRuleSets() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                RuleSetManager.ensureBundled(app)
+                val res = RuleSetManager.updateAll(app, _settings.value)
+                val okCount = res.values.count { it }
+                appendLog("Rule sets update: $okCount/${res.size} succeeded ($res)")
+                _messages.tryEmit("Rule sets updated: $okCount/${res.size}")
+            } finally {
+                _isBusy.value = false
+            }
+        }
     }
 
     fun exportRawOvpn(profile: OpenBoxProfile): String =
