@@ -1,5 +1,6 @@
 package io.openbox.vpn.data
 
+import io.openbox.vpn.core.ConnectionMode
 import io.openbox.vpn.core.RoutingMode
 import io.openbox.vpn.core.RoutingOptions
 import io.openbox.vpn.core.SplitTunnelMode
@@ -33,6 +34,9 @@ sealed class VpnConnectionState {
 }
 
 data class AppSettings(
+    val connectionMode: ConnectionMode = ConnectionMode.VPN,
+    val proxyPort: Int = 10808,
+    val allowLanProxy: Boolean = false,
     val routingMode: RoutingMode = RoutingMode.BYPASS_IRAN,
     val blockAds: Boolean = false,
     val splitDns: Boolean = true,
@@ -65,6 +69,9 @@ data class AppSettings(
         splitTunnelMode = splitTunnelMode,
         splitTunnelPackages = splitTunnelPackages.toList(),
         localRuleSetPaths = localRuleSetPaths,
+        proxyOnly = connectionMode == ConnectionMode.PROXY,
+        proxyListenHost = if (allowLanProxy) "0.0.0.0" else "127.0.0.1",
+        proxyPort = proxyPort.coerceIn(1024, 65535),
         geoSiteIrUrl = geoSiteIrUrl.trim().ifBlank { RoutingOptions.DEFAULT_GEOSITE_IR_URL },
         geoIpIrUrl = geoIpIrUrl.trim().ifBlank { RoutingOptions.DEFAULT_GEOIP_IR_URL },
         geoSiteAdsUrl = geoSiteAdsUrl.trim().ifBlank { RoutingOptions.DEFAULT_GEOSITE_ADS_URL },

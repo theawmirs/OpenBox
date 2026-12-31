@@ -3,6 +3,15 @@
 -keep class go.** { *; }
 -dontwarn io.nekohasekai.libbox.**
 
-# Gson models
--keepclassmembers class io.openbox.vpn.data.** { *; }
--keepclassmembers class io.openbox.vpn.core.** { *; }
+# Keep Gson serialized models and fields
+-keep class io.openbox.vpn.data.** { *; }
+-keep class io.openbox.vpn.core.** { *; }
+-keepattributes Signature, *Annotation*, EnclosingMethod, InnerClasses
+-dontwarn com.google.gson.**
+-keep class com.google.gson.** { *; }
+-keepclassmembers class * {
+    @com.google.gson.annotations.SerializedName <fields>;
+}
+
+# ZXing
+-dontwarn com.google.zxing.**

@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.openbox.vpn.OpenBoxApp
+import io.openbox.vpn.core.ConnectionMode
 import io.openbox.vpn.core.OvpnParser
 import io.openbox.vpn.core.OvpnUriCodec
 import io.openbox.vpn.core.PingTester
@@ -36,6 +37,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -78,6 +81,8 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val profileDbMutex = Mutex()
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
@@ -197,17 +202,21 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
                 proto = first.proto,
                 ovpnUri = canonicalUri
             )
-            viewModelScope.launch(Dispatchers.IO) {
-                store.upsertProfile(profile)
-                val all = store.getAllProfiles()
-                _profiles.value = all
-                settingsRepo.update { it.copy(activeProfileId = profile.id) }
+            val needsCreds = cfg.authUserPass && (cfg.username.isBlank() || cfg.password.isBlank())
+            viewModelScope.launch {
+                profileDbMutex.withLock {
+                    withContext(Dispatchers.IO) {
+                        store.upsertProfile(profile)
+                        _profiles.value = store.getAllProfiles()
+                    }
+                    settingsRepo.update { it.copy(activeProfileId = profile.id) }
+                }
+                if (needsCreds) {
+                    _promptEditProfile.tryEmit(profile)
+                }
             }
             appendLog("Imported profile: ${profile.name} (${profile.server}:${profile.port})")
             _messages.tryEmit("Imported: ${profile.name}")
-            if (cfg.authUserPass && (cfg.username.isBlank() || cfg.password.isBlank())) {
-                _promptEditProfile.tryEmit(profile)
-            }
             true
         } catch (t: Throwable) {
             appendLog("Import failed: ${t.message}")
@@ -223,21 +232,26 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
         newUser: String,
         newPass: String
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch {
             try {
-                val cfg = OvpnUriCodec.decode(profile.ovpnUri)
-                cfg.name = newName.trim().ifBlank { profile.name }
-                cfg.group = newGroup.trim().ifBlank { "Default" }
-                cfg.username = newUser
-                cfg.password = newPass
-                val updated = profile.copy(
-                    name = cfg.name,
-                    group = cfg.group,
-                    ovpnUri = OvpnUriCodec.encode(cfg)
-                )
-                store.upsertProfile(updated)
-                _profiles.value = store.getAllProfiles()
-                _messages.tryEmit("Saved ${updated.name}")
+                profileDbMutex.withLock {
+                    val updated = withContext(Dispatchers.IO) {
+                        val cfg = OvpnUriCodec.decode(profile.ovpnUri)
+                        cfg.name = newName.trim().ifBlank { profile.name }
+                        cfg.group = newGroup.trim().ifBlank { "Default" }
+                        cfg.username = newUser
+                        cfg.password = newPass
+                        val next = profile.copy(
+                            name = cfg.name,
+                            group = cfg.group,
+                            ovpnUri = OvpnUriCodec.encode(cfg)
+                        )
+                        store.upsertProfile(next)
+                        _profiles.value = store.getAllProfiles()
+                        next
+                    }
+                    _messages.tryEmit("Saved ${updated.name}")
+                }
             } catch (t: Throwable) {
                 _messages.tryEmit("Save failed: ${t.message}")
             }
@@ -245,12 +259,15 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteProfile(id: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            store.deleteProfile(id)
-            val all = store.getAllProfiles()
-            _profiles.value = all
-            if (_settings.value.activeProfileId == id) {
-                settingsRepo.update { it.copy(activeProfileId = all.firstOrNull()?.id) }
+        viewModelScope.launch {
+            profileDbMutex.withLock {
+                val all = withContext(Dispatchers.IO) {
+                    store.deleteProfile(id)
+                    store.getAllProfiles().also { _profiles.value = it }
+                }
+                if (_settings.value.activeProfileId == id) {
+                    settingsRepo.update { it.copy(activeProfileId = all.firstOrNull()?.id) }
+                }
             }
         }
     }
@@ -286,18 +303,26 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
             name = name.trim().ifBlank { "Subscription" },
             url = cleanUrl
         )
-        viewModelScope.launch(Dispatchers.IO) {
-            store.upsertSubscription(item)
-            _subscriptions.value = store.getAllSubscriptions()
+        viewModelScope.launch {
+            profileDbMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    store.upsertSubscription(item)
+                    _subscriptions.value = store.getAllSubscriptions()
+                }
+            }
             refreshSubscription(item)
         }
     }
 
     fun deleteSubscription(id: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            store.deleteSubscription(id)
-            _subscriptions.value = store.getAllSubscriptions()
-            _profiles.value = store.getAllProfiles()
+        viewModelScope.launch {
+            profileDbMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    store.deleteSubscription(id)
+                    _subscriptions.value = store.getAllSubscriptions()
+                    _profiles.value = store.getAllProfiles()
+                }
+            }
         }
     }
 
@@ -311,11 +336,13 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
                     lastUpdatedAt = System.currentTimeMillis(),
                     profileCount = result.profiles.size
                 )
-                withContext(Dispatchers.IO) {
-                    store.replaceProfilesForSubscription(item.id, result.profiles)
-                    store.upsertSubscription(updated)
-                    _subscriptions.value = store.getAllSubscriptions()
-                    _profiles.value = store.getAllProfiles()
+                profileDbMutex.withLock {
+                    withContext(Dispatchers.IO) {
+                        store.replaceProfilesForSubscription(item.id, result.profiles)
+                        store.upsertSubscription(updated)
+                        _subscriptions.value = store.getAllSubscriptions()
+                        _profiles.value = store.getAllProfiles()
+                    }
                 }
                 appendLog("Updated subscription '${updated.name}': ${result.profiles.size} profile(s)")
                 _messages.tryEmit("Updated ${updated.name}: ${result.profiles.size} profiles")
@@ -406,14 +433,19 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
             val probePort = runCatching {
                 java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
             }.getOrDefault(0)
+            val isProxyOnly = _settings.value.connectionMode == ConnectionMode.PROXY
+            val localProxyPort = _settings.value.proxyPort.coerceIn(1024, 65535)
             val json = buildActiveSingBoxJson(profile, includeFileLog = true, probeHttpPort = probePort)
-            File(app.filesDir, OpenBoxVpnService.CONFIG_FILE_NAME).writeText(json)
-            appendLog("Starting tunnel for ${profile.name} (${profile.server}:${profile.port})...")
+            File(app.filesDir, OpenBoxVpnService.CONFIG_FILE_NAME).writeText(json, Charsets.UTF_8)
+            val modeLabel = if (isProxyOnly) "proxy :$localProxyPort" else "tunnel"
+            appendLog("Starting $modeLabel for ${profile.name} (${profile.server}:${profile.port})...")
             val intent = Intent(app, OpenBoxVpnService::class.java).apply {
                 action = OpenBoxVpnService.ACTION_START
                 putExtra(OpenBoxVpnService.EXTRA_PROFILE_ID, profile.id)
                 putExtra(OpenBoxVpnService.EXTRA_PROFILE_NAME, profile.name)
                 putExtra(OpenBoxVpnService.EXTRA_PROBE_PORT, probePort)
+                putExtra(OpenBoxVpnService.EXTRA_PROXY_MODE, isProxyOnly)
+                putExtra(OpenBoxVpnService.EXTRA_PROXY_PORT, localProxyPort)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 app.startForegroundService(intent)

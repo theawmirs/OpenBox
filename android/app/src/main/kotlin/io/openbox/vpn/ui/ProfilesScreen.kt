@@ -1,6 +1,7 @@
 package io.openbox.vpn.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.openbox.vpn.data.OpenBoxProfile
 import io.openbox.vpn.ui.theme.OpenBoxColors
@@ -156,77 +159,118 @@ fun ProfilesScreen(
                     var menuOpen by remember { mutableStateOf(false) }
 
                     val ms = p.lastLatencyMs
-                    val subtitleParts = buildList {
-                        if (selected) add("Selected")
-                        add("${p.server}:${p.port}")
-                        add(p.proto.uppercase())
-                    }
+                    val addrLine = "${p.server}:${p.port}"
 
-                    RadioOptionRow(
-                        title = p.name,
-                        subtitle = subtitleParts.joinToString(" • "),
-                        selected = selected,
-                        onClick = { onSelect(p) },
-                        trailing = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (ms != null) {
-                                    val pingColor = OpenBoxColors.latencyColor(ms)
-                                    Row(
-                                        modifier = Modifier
-                                            .padding(end = 4.dp)
-                                            .clip(RoundedCornerShape(99.dp))
-                                            .background(pingColor.copy(alpha = 0.14f))
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(pingColor)
-                                        )
-                                        Spacer(Modifier.width(5.dp))
-                                        Text(
-                                            text = if (ms < 0) "timeout" else "$ms ms",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = pingColor
-                                        )
-                                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(p) }
+                            .padding(horizontal = 24.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioDot(selected = selected)
+                        Spacer(Modifier.width(18.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = p.name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = OpenBoxColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = addrLine,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OpenBoxColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    color = if (p.proto.equals("tcp", true)) OpenBoxColors.SoftAction else OpenBoxColors.ConnectedTint,
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = p.proto.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (p.proto.equals("tcp", true)) OpenBoxColors.TextPrimary else OpenBoxColors.Connected,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
                                 }
-                                Box {
-                                    IconButton(onClick = { menuOpen = true }) {
-                                        Icon(
-                                            Icons.Default.MoreVert,
-                                            contentDescription = "Options",
-                                            tint = OpenBoxColors.TextSecondary
-                                        )
-                                    }
-                                    DropdownMenu(
-                                        expanded = menuOpen,
-                                        onDismissRequest = { menuOpen = false },
-                                        containerColor = OpenBoxColors.SurfaceElevated
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text("Share / QR / JSON") },
-                                            leadingIcon = { Icon(Icons.Outlined.Share, null) },
-                                            onClick = { menuOpen = false; onShare(p) }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Edit") },
-                                            leadingIcon = { Icon(Icons.Outlined.Edit, null) },
-                                            onClick = { menuOpen = false; onEdit(p) }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Delete", color = OpenBoxColors.Error) },
-                                            leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = OpenBoxColors.Error) },
-                                            onClick = { menuOpen = false; onDelete(p) }
-                                        )
-                                    }
+                                if (selected) {
+                                    Text(
+                                        text = "Selected",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = OpenBoxColors.Connected
+                                    )
                                 }
                             }
                         }
-                    )
+                        Spacer(Modifier.width(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (ms != null) {
+                                val pingColor = OpenBoxColors.latencyColor(ms)
+                                Row(
+                                    modifier = Modifier
+                                        .padding(end = 4.dp)
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(pingColor.copy(alpha = 0.14f))
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(pingColor)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = if (ms < 0) "timeout" else "$ms ms",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = pingColor
+                                    )
+                                }
+                            }
+                            Box {
+                                IconButton(onClick = { menuOpen = true }) {
+                                    Icon(
+                                        Icons.Default.MoreVert,
+                                        contentDescription = "Options",
+                                        tint = OpenBoxColors.TextSecondary
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = menuOpen,
+                                    onDismissRequest = { menuOpen = false },
+                                    containerColor = OpenBoxColors.SurfaceElevated
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Share / QR / JSON") },
+                                        leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                                        onClick = { menuOpen = false; onShare(p) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Edit") },
+                                        leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                                        onClick = { menuOpen = false; onEdit(p) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete", color = OpenBoxColors.Error) },
+                                        leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = OpenBoxColors.Error) },
+                                        onClick = { menuOpen = false; onDelete(p) }
+                                    )
+                                }
+                            }
+                        }
+                    }
                     CalmHairline()
                 }
             }

@@ -51,7 +51,9 @@ class ProfileStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
         ).use { c ->
             while (c.moveToNext()) {
                 val enc = c.getString(6)
-                val uri = runCatching { KeystoreCrypto.decrypt(enc) }.getOrNull() ?: continue
+                val uri = runCatching { KeystoreCrypto.decrypt(enc) }
+                    .onFailure { android.util.Log.e("ProfileStore", "Failed to decrypt profile ${c.getString(0)}", it) }
+                    .getOrNull() ?: continue
                 list.add(
                     OpenBoxProfile(
                         id = c.getString(0),

@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import io.openbox.vpn.BuildConfig
 import io.openbox.vpn.R
 import io.openbox.vpn.core.ByteFormat
+import io.openbox.vpn.core.ConnectionMode
 import io.openbox.vpn.core.SplitTunnelMode
 import io.openbox.vpn.data.AppSettings
 import io.openbox.vpn.data.LiveTrafficState
@@ -74,8 +75,17 @@ fun HomeScreen(
     onOpenRouting: () -> Unit,
     onOpenDataUsage: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenLogs: () -> Unit
+    onOpenLogs: () -> Unit,
+    onCopyProxy: (String) -> Unit
 ) {
+    val isProxyMode = settings.connectionMode == ConnectionMode.PROXY
+    val lanIp = remember(isProxyMode, settings.allowLanProxy, vpnState) {
+        if (isProxyMode && settings.allowLanProxy) localLanIpv4() else null
+    }
+    val proxyAddr = remember(settings.proxyPort, settings.allowLanProxy, lanIp) {
+        val host = if (settings.allowLanProxy && !lanIp.isNullOrBlank()) lanIp else "127.0.0.1"
+        "$host:${settings.proxyPort}"
+    }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(vpnState) {
         if (vpnState is VpnConnectionState.Connected) {
@@ -128,12 +138,20 @@ fun HomeScreen(
     val headline = when (vpnState) {
         VpnConnectionState.Disconnected -> "Disconnected"
         is VpnConnectionState.Connecting -> "Connecting…"
-        is VpnConnectionState.Connected -> "Connected"
+        is VpnConnectionState.Connected -> if (isProxyMode) "Proxy active" else "Connected"
         is VpnConnectionState.Error -> "Connection failed"
     }
     val subtitle = when (vpnState) {
-        VpnConnectionState.Disconnected -> "OpenBox isn't routing traffic."
-        is VpnConnectionState.Connecting -> "Establishing OpenVPN tunnel to ${vpnState.profileName}…"
+        VpnConnectionState.Disconnected -> if (isProxyMode) {
+            "Proxy mode ready on $proxyAddr."
+        } else {
+            "OpenBox isn't routing traffic."
+        }
+        is VpnConnectionState.Connecting -> if (isProxyMode) {
+            "Starting local proxy via ${vpnState.profileName}…"
+        } else {
+            "Establishing OpenVPN tunnel to ${vpnState.profileName}…"
+        }
         is VpnConnectionState.Connected -> {
             val elapsed = ((nowMs - vpnState.sinceMs) / 1000L).coerceAtLeast(0L)
             val m = elapsed / 60
@@ -240,7 +258,11 @@ fun HomeScreen(
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MetaPill(activeProfile.proto.uppercase())
-                    MetaPill(settings.routingMode.label.replace("Bypass LAN & Iran", "Bypass Iran"))
+                    if (isProxyMode) {
+                        MetaPill(if (settings.allowLanProxy) "LAN :${settings.proxyPort}" else "Proxy :${settings.proxyPort}")
+                    } else {
+                        MetaPill(settings.routingMode.label.replace("Bypass LAN & Iran", "Bypass Iran"))
+                    }
                     val ms = activeProfile.lastLatencyMs
                     if (ms != null) {
                         val pingColor = OpenBoxColors.latencyColor(ms)
@@ -326,6 +348,32 @@ fun HomeScreen(
                             )
                         }
                     }
+
+                    if (isProxyMode) {
+                        CalmHairline()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onCopyProxy(proxyAddr) },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("SOCKS5 / HTTP proxy", style = MaterialTheme.typography.labelSmall, color = OpenBoxColors.TextMuted)
+                                Text(
+                                    text = proxyAddr,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = OpenBoxColors.Connected
+                                )
+                            }
+                            Text(
+                                text = "Tap to copy",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = OpenBoxColors.TextSecondary
+                            )
+                        }
+                    }
                 }
             }
 
@@ -371,13 +419,12 @@ fun HomeScreen(
         }
         NavRow(
             title = "Routing",
-            subtitle = "${settings.routingMode.label} • $splitLabel",
+            subtitle = "${settings.routingMode.label} • ${if (isProxyMode) "Proxy :${settings.proxyPort}" else splitLabel}",
             icon = Icons.AutoMirrored.Outlined.AltRoute,
             onClick = onOpenRouting
         )
         CalmHairline()
-        val totalToday = trafficSnapshot.today.totalBytes +
-            if (isConnected) liveTraffic.sessionUpBytes + liveTraffic.sessionDownBytes else 0L
+        val totalToday = trafficSnapshot.today.totalBytes
         NavRow(
             title = "Data usage",
             subtitle = "Today: ${ByteFormat.bytes(totalToday)} • All time: ${ByteFormat.bytes(trafficSnapshot.allTime.totalBytes)}",

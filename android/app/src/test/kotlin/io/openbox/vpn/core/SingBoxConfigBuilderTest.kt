@@ -83,4 +83,48 @@ class SingBoxConfigBuilderTest {
         assertEquals("hijack-dns", rules[1].asJsonObject.get("action").asString)
         assertEquals("reject", rules[2].asJsonObject.get("action").asString)
     }
+
+    @Test
+    fun buildsProxyOnlySocksHttpConfigWithoutTun() {
+        val cfg = OvpnParser.parse(
+            """
+            client
+            dev tun
+            proto tcp
+            remote proxy.example.org 443
+            <ca>
+            -----BEGIN CERTIFICATE-----
+            TEST
+            -----END CERTIFICATE-----
+            </ca>
+            """.trimIndent()
+        )
+
+        val json = SingBoxConfigBuilder.build(
+            cfg,
+            RoutingOptions(
+                mode = RoutingMode.BYPASS_IRAN,
+                proxyOnly = true,
+                proxyListenHost = "0.0.0.0",
+                proxyPort = 10809,
+                probeHttpPort = 19001
+            )
+        )
+
+        val root = JsonParser.parseString(json).asJsonObject
+        val inbounds = root.getAsJsonArray("inbounds").map { it.asJsonObject }
+        assertTrue(inbounds.none { it.get("type").asString == "tun" })
+
+        val mixed = inbounds.first { it.get("type").asString == "mixed" }
+        assertEquals("mixed-in", mixed.get("tag").asString)
+        assertEquals("0.0.0.0", mixed.get("listen").asString)
+        assertEquals(10809, mixed.get("listen_port").asInt)
+
+        val probe = inbounds.first { it.get("tag").asString == "probe-in" }
+        assertEquals("http", probe.get("type").asString)
+        assertEquals(19001, probe.get("listen_port").asInt)
+
+        val endpoint = root.getAsJsonArray("endpoints")[0].asJsonObject
+        assertEquals("openvpn-client", endpoint.get("type").asString)
+    }
 }

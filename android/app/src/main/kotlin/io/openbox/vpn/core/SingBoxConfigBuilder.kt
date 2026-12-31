@@ -2,6 +2,16 @@ package io.openbox.vpn.core
 
 import com.google.gson.GsonBuilder
 
+enum class ConnectionMode(val id: String, val label: String) {
+    VPN("vpn", "VPN"),
+    PROXY("proxy", "Proxy (SOCKS5 / HTTP)");
+
+    companion object {
+        fun fromId(id: String): ConnectionMode =
+            entries.firstOrNull { it.id == id } ?: VPN
+    }
+}
+
 enum class RoutingMode(val id: String, val label: String) {
     GLOBAL("global", "Global (Proxy All)"),
     BYPASS_LAN("bypass-lan", "Bypass LAN"),
@@ -43,6 +53,9 @@ data class RoutingOptions(
     val logOutputPath: String? = null,
     val logLevel: String = "info",
     val probeHttpPort: Int = 0,
+    val proxyOnly: Boolean = false,
+    val proxyListenHost: String = "127.0.0.1",
+    val proxyPort: Int = 10808,
     val geoSiteIrUrl: String = DEFAULT_GEOSITE_IR_URL,
     val geoIpIrUrl: String = DEFAULT_GEOIP_IR_URL,
     val geoSiteAdsUrl: String = DEFAULT_GEOSITE_ADS_URL,
@@ -184,7 +197,21 @@ object SingBoxConfigBuilder {
             logConfig["output"] = opts.logOutputPath
         }
 
-        val inbounds = mutableListOf<Map<String, Any>>(tunInbound)
+        val inbounds = mutableListOf<Map<String, Any>>()
+        if (opts.proxyOnly) {
+            val listenHost = opts.proxyListenHost.trim().ifBlank { "127.0.0.1" }
+            val mixedPort = opts.proxyPort.coerceIn(1024, 65535)
+            inbounds.add(
+                linkedMapOf(
+                    "type" to "mixed",
+                    "tag" to "mixed-in",
+                    "listen" to listenHost,
+                    "listen_port" to mixedPort
+                )
+            )
+        } else {
+            inbounds.add(tunInbound)
+        }
         if (opts.probeHttpPort in 1..65535) {
             inbounds.add(
                 linkedMapOf(

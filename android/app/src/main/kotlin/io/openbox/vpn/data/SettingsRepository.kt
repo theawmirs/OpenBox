@@ -3,9 +3,11 @@ package io.openbox.vpn.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import io.openbox.vpn.core.ConnectionMode
 import io.openbox.vpn.core.RoutingMode
 import io.openbox.vpn.core.RoutingOptions
 import io.openbox.vpn.core.SplitTunnelMode
@@ -17,6 +19,9 @@ private val Context.dataStore by preferencesDataStore(name = "openbox_settings")
 class SettingsRepository(private val context: Context) {
 
     private object Keys {
+        val CONNECTION_MODE = stringPreferencesKey("connection_mode")
+        val PROXY_PORT = intPreferencesKey("proxy_port")
+        val ALLOW_LAN_PROXY = booleanPreferencesKey("allow_lan_proxy")
         val ROUTING_MODE = stringPreferencesKey("routing_mode")
         val BLOCK_ADS = booleanPreferencesKey("block_ads")
         val SPLIT_DNS = booleanPreferencesKey("split_dns")
@@ -50,6 +55,9 @@ class SettingsRepository(private val context: Context) {
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { p ->
         AppSettings(
+            connectionMode = ConnectionMode.fromId(p[Keys.CONNECTION_MODE] ?: ConnectionMode.VPN.id),
+            proxyPort = (p[Keys.PROXY_PORT] ?: 10808).coerceIn(1024, 65535),
+            allowLanProxy = p[Keys.ALLOW_LAN_PROXY] ?: false,
             routingMode = RoutingMode.fromId(p[Keys.ROUTING_MODE] ?: RoutingMode.BYPASS_IRAN.id),
             blockAds = p[Keys.BLOCK_ADS] ?: false,
             splitDns = p[Keys.SPLIT_DNS] ?: true,
@@ -73,6 +81,9 @@ class SettingsRepository(private val context: Context) {
     suspend fun update(transform: (AppSettings) -> AppSettings) {
         context.dataStore.edit { p ->
             val current = AppSettings(
+                connectionMode = ConnectionMode.fromId(p[Keys.CONNECTION_MODE] ?: ConnectionMode.VPN.id),
+                proxyPort = (p[Keys.PROXY_PORT] ?: 10808).coerceIn(1024, 65535),
+                allowLanProxy = p[Keys.ALLOW_LAN_PROXY] ?: false,
                 routingMode = RoutingMode.fromId(p[Keys.ROUTING_MODE] ?: RoutingMode.BYPASS_IRAN.id),
                 blockAds = p[Keys.BLOCK_ADS] ?: false,
                 splitDns = p[Keys.SPLIT_DNS] ?: true,
@@ -92,6 +103,9 @@ class SettingsRepository(private val context: Context) {
                 activeProfileId = p[Keys.ACTIVE_PROFILE_ID]
             )
             val next = transform(current)
+            p[Keys.CONNECTION_MODE] = next.connectionMode.id
+            p[Keys.PROXY_PORT] = next.proxyPort.coerceIn(1024, 65535)
+            p[Keys.ALLOW_LAN_PROXY] = next.allowLanProxy
             p[Keys.ROUTING_MODE] = next.routingMode.id
             p[Keys.BLOCK_ADS] = next.blockAds
             p[Keys.SPLIT_DNS] = next.splitDns

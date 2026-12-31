@@ -3,6 +3,11 @@ package io.openbox.vpn.data
 import android.content.Context
 import com.google.gson.Gson
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.LocalDate
 
 data class TrafficCounters(
@@ -41,9 +46,12 @@ object TrafficStatsStore {
 
     fun read(context: Context): TrafficSnapshot = synchronized(lock) {
         val f = file(context)
-        if (!f.exists()) return TrafficSnapshot()
-        val parsed = runCatching { gson.fromJson(f.readText(), TrafficSnapshot::class.java) }.getOrNull()
-            ?: return TrafficSnapshot()
+        val bak = File(context.filesDir, "$FILE_NAME.bak")
+        val parsed = listOf(f, bak).firstNotNullOfOrNull { cand ->
+            if (!cand.exists() || cand.length() == 0L) null else {
+                runCatching { gson.fromJson(cand.readText(StandardCharsets.UTF_8), TrafficSnapshot::class.java) }.getOrNull()
+            }
+        } ?: return TrafficSnapshot()
         val todayStr = LocalDate.now().toString()
         if (parsed.todayDate != todayStr) {
             parsed.copy(todayDate = todayStr, today = TrafficCounters())
@@ -86,12 +94,22 @@ object TrafficStatsStore {
 
     private fun writeAtomic(context: Context, snap: TrafficSnapshot) {
         val dest = file(context)
-        val tmp = File(context.filesDir, "$FILE_NAME.tmp")
+        val bak = File(context.filesDir, "$FILE_NAME.bak")
+        val tmp = File.createTempFile(FILE_NAME, ".tmp", context.filesDir)
         runCatching {
-            tmp.writeText(gson.toJson(snap))
-            if (!tmp.renameTo(dest)) {
-                tmp.copyTo(dest, overwrite = true)
-                tmp.delete()
+            val bytes = gson.toJson(snap).toByteArray(StandardCharsets.UTF_8)
+            FileOutputStream(tmp).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+                fos.fd.sync()
+            }
+            if (dest.exists() && dest.length() > 0L) {
+                runCatching { Files.copy(dest.toPath(), bak.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+            }
+            try {
+                Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
         }.onFailure {
             tmp.delete()

@@ -35,9 +35,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import io.openbox.vpn.core.ConnectionMode
 import io.openbox.vpn.data.OpenBoxProfile
 import io.openbox.vpn.data.VpnConnectionState
 import io.openbox.vpn.ui.AddProfileScreen
+import io.openbox.vpn.ui.ConnectionModeScreen
 import io.openbox.vpn.ui.CustomRulesScreen
 import io.openbox.vpn.ui.DataUsageScreen
 import io.openbox.vpn.ui.DnsPrivacyScreen
@@ -60,6 +62,7 @@ private enum class Route {
     PROFILES,
     ADD_PROFILE,
     SETTINGS,
+    CONNECTION_MODE,
     ROUTING_MODE,
     VPN_APPS,
     DNS_PRIVACY,
@@ -132,7 +135,7 @@ class MainActivity : ComponentActivity() {
                 ) { uri ->
                     if (uri != null) {
                         runCatching {
-                            contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                            contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                         }.getOrNull()?.let { text ->
                             val fallbackName = uri.lastPathSegment
                                 ?.substringAfterLast('/')
@@ -159,11 +162,15 @@ class MainActivity : ComponentActivity() {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
-                        val prepare = VpnService.prepare(this)
-                        if (prepare != null) {
-                            vpnPermission.launch(prepare)
-                        } else {
+                        if (settings.connectionMode == ConnectionMode.PROXY) {
                             viewModel.connectActiveProfile()
+                        } else {
+                            val prepare = VpnService.prepare(this)
+                            if (prepare != null) {
+                                vpnPermission.launch(prepare)
+                            } else {
+                                viewModel.connectActiveProfile()
+                            }
                         }
                     }
                 }
@@ -203,7 +210,8 @@ class MainActivity : ComponentActivity() {
                                     onOpenRouting = { navigate(Route.ROUTING_MODE) },
                                     onOpenDataUsage = { navigate(Route.DATA_USAGE) },
                                     onOpenSettings = { navigate(Route.SETTINGS) },
-                                    onOpenLogs = { navigate(Route.LOGS) }
+                                    onOpenLogs = { navigate(Route.LOGS) },
+                                    onCopyProxy = { addr -> copyToClipboard("SOCKS5/HTTP proxy", addr) }
                                 )
                                 Route.PROFILES -> ProfilesScreen(
                                     profiles = profiles,
@@ -234,6 +242,7 @@ class MainActivity : ComponentActivity() {
                                     settings = settings,
                                     subscriptionCount = subscriptions.size,
                                     onBack = { goBack() },
+                                    onOpenConnectionMode = { navigate(Route.CONNECTION_MODE) },
                                     onOpenRoutingMode = { navigate(Route.ROUTING_MODE) },
                                     onOpenVpnApps = { navigate(Route.VPN_APPS) },
                                     onOpenDnsPrivacy = { navigate(Route.DNS_PRIVACY) },
@@ -242,6 +251,11 @@ class MainActivity : ComponentActivity() {
                                     onOpenDataUsage = { navigate(Route.DATA_USAGE) },
                                     onOpenRuleSets = { navigate(Route.RULE_SETS) },
                                     onOpenLogs = { navigate(Route.LOGS) }
+                                )
+                                Route.CONNECTION_MODE -> ConnectionModeScreen(
+                                    settings = settings,
+                                    onBack = { goBack() },
+                                    onUpdate = { viewModel.updateSettings(it) }
                                 )
                                 Route.ROUTING_MODE -> RoutingModeScreen(
                                     settings = settings,

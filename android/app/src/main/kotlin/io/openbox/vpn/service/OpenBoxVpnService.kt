@@ -53,6 +53,8 @@ class OpenBoxVpnService : VpnService() {
     @Volatile
     private var exitIp: String = ""
     private var probePort: Int = 0
+    private var proxyOnlyMode: Boolean = false
+    private var proxyPort: Int = 10808
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -60,6 +62,8 @@ class OpenBoxVpnService : VpnService() {
                 val profileId = intent.getStringExtra(EXTRA_PROFILE_ID).orEmpty()
                 val profileName = intent.getStringExtra(EXTRA_PROFILE_NAME).orEmpty()
                 probePort = intent.getIntExtra(EXTRA_PROBE_PORT, 0)
+                proxyOnlyMode = intent.getBooleanExtra(EXTRA_PROXY_MODE, false)
+                proxyPort = intent.getIntExtra(EXTRA_PROXY_PORT, 10808)
                 startTunnel(profileId, profileName)
             }
             ACTION_STOP -> stopTunnel(null)
@@ -209,9 +213,12 @@ class OpenBoxVpnService : VpnService() {
     }
 
     private fun updateConnectedNotification() {
-        val title = "Connected to $currentProfileName"
-        val body = "↑ ${ByteFormat.speed(curUpSpeed)}  ↓ ${ByteFormat.speed(curDownSpeed)}  •  " +
-            "Out: ${ByteFormat.bytes(curUpTotal)} | In: ${ByteFormat.bytes(curDownTotal)}"
+        val title = if (proxyOnlyMode) {
+            "Proxy :$proxyPort • $currentProfileName"
+        } else {
+            "Connected to $currentProfileName"
+        }
+        val body = "↑ ${ByteFormat.speed(curUpSpeed)}  •  ↓ ${ByteFormat.speed(curDownSpeed)}"
         promoteForeground(title, body, showChronometer = true)
     }
 
@@ -428,6 +435,8 @@ class OpenBoxVpnService : VpnService() {
         const val EXTRA_EXIT_IP = "exit_ip"
         const val EXTRA_ENDPOINT_ADDR = "endpoint_addr"
         const val EXTRA_PROBE_PORT = "probe_port"
+        const val EXTRA_PROXY_MODE = "proxy_mode"
+        const val EXTRA_PROXY_PORT = "proxy_port"
         const val EXTRA_LOG_LINE = "log_line"
 
         const val STATE_DISCONNECTED = "disconnected"

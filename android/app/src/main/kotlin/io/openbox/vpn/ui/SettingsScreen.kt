@@ -17,12 +17,14 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.openbox.vpn.BuildConfig
+import io.openbox.vpn.core.ConnectionMode
 import io.openbox.vpn.core.SplitTunnelMode
 import io.openbox.vpn.data.AppSettings
 import io.openbox.vpn.ui.theme.OpenBoxColors
@@ -32,6 +34,7 @@ fun SettingsScreen(
     settings: AppSettings,
     subscriptionCount: Int,
     onBack: () -> Unit,
+    onOpenConnectionMode: () -> Unit,
     onOpenRoutingMode: () -> Unit,
     onOpenVpnApps: () -> Unit,
     onOpenDnsPrivacy: () -> Unit,
@@ -41,10 +44,20 @@ fun SettingsScreen(
     onOpenRuleSets: () -> Unit,
     onOpenLogs: () -> Unit
 ) {
-    val splitSummary = when (settings.splitTunnelMode) {
-        SplitTunnelMode.OFF -> "All apps"
-        SplitTunnelMode.INCLUDE -> "Only ${settings.splitTunnelPackages.size} selected apps"
-        SplitTunnelMode.EXCLUDE -> "Bypassing ${settings.splitTunnelPackages.size} apps"
+    val connModeSummary = if (settings.connectionMode == ConnectionMode.PROXY) {
+        val lan = if (settings.allowLanProxy) " • LAN" else ""
+        "Proxy (SOCKS5 / HTTP) :${settings.proxyPort}$lan"
+    } else {
+        "VPN"
+    }
+    val splitSummary = if (settings.connectionMode == ConnectionMode.PROXY) {
+        "VPN mode only"
+    } else {
+        when (settings.splitTunnelMode) {
+            SplitTunnelMode.OFF -> "All apps"
+            SplitTunnelMode.INCLUDE -> "Only ${settings.splitTunnelPackages.size} selected apps"
+            SplitTunnelMode.EXCLUDE -> "Bypassing ${settings.splitTunnelPackages.size} apps"
+        }
     }
 
     Column(
@@ -59,7 +72,13 @@ fun SettingsScreen(
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
         ) {
-            SectionLabel("Routing")
+            SectionLabel("Connection")
+            NavRow(
+                title = "Connection mode",
+                subtitle = connModeSummary,
+                icon = Icons.Outlined.Tune,
+                onClick = onOpenConnectionMode
+            )
             NavRow(
                 title = "Routing mode",
                 subtitle = settings.routingMode.label,

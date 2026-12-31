@@ -208,9 +208,11 @@ private class AndroidPlatformAdapter(
     private var lastIfKey: String = ""
     private var currentUnderlyingNetwork: Network? = null
     private var loggedInterfacesOnce: Boolean = false
+    @Volatile
+    private var tunOpened: Boolean = false
 
     override fun autoDetectInterfaceControl(fd: Int) {
-        if (!vpnService.protect(fd)) {
+        if (!vpnService.protect(fd) && tunOpened) {
             callbacks.onLog("Warning: VpnService.protect($fd) returned false.")
         }
     }
@@ -295,6 +297,7 @@ private class AndroidPlatformAdapter(
         }
 
         val pfd = builder.establish() ?: error("VpnService.Builder.establish() returned null")
+        tunOpened = true
         onTunOpened(pfd)
         return pfd.fd
     }

@@ -18,12 +18,21 @@ android/local.properties
 android/captures/
 android/*.keystore
 android/*.jks
+android/keystore.properties
 *.apk
 *.aab
 
 # Generated libbox artifact (keep .gitkeep)
 android/app/libs/*.aar
 !android/app/libs/.gitkeep
+
+# Desktop build & downloaded binaries
+desktop/.gradle/
+desktop/build/
+desktop/bin/*.exe
+desktop/bin/*.dll
+desktop/bin/sing-box
+!desktop/bin/.gitkeep
 
 # Temporary build clones
 .build-tmp/
