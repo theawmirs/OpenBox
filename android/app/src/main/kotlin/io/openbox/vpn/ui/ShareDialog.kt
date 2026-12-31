@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import io.openbox.vpn.data.OpenBoxProfile
+import io.openbox.vpn.ui.theme.OpenBoxColors
 
 @Composable
 fun ShareDialog(
@@ -45,6 +46,7 @@ fun ShareDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = OpenBoxColors.SurfaceElevated,
         title = { Text(profile.name) },
         text = {
             Column(

@@ -1,0 +1,211 @@
+package io.openbox.vpn.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import io.openbox.vpn.data.OpenBoxProfile
+import io.openbox.vpn.ui.theme.OpenBoxColors
+
+@Composable
+fun ProfilesScreen(
+    profiles: List<OpenBoxProfile>,
+    activeProfileId: String?,
+    isBusy: Boolean,
+    onBack: () -> Unit,
+    onAddProfile: () -> Unit,
+    onPingAll: () -> Unit,
+    onSelect: (OpenBoxProfile) -> Unit,
+    onShare: (OpenBoxProfile) -> Unit,
+    onEdit: (OpenBoxProfile) -> Unit,
+    onDelete: (OpenBoxProfile) -> Unit
+) {
+    var selectedGroup by remember { mutableStateOf("All") }
+    val groups = remember(profiles) {
+        listOf("All") + profiles.map { it.group.ifBlank { "Default" } }.distinct().sorted()
+    }
+    val visible = remember(profiles, selectedGroup) {
+        if (selectedGroup == "All") profiles else profiles.filter { (it.group.ifBlank { "Default" }) == selectedGroup }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(OpenBoxColors.Canvas)
+    ) {
+        SubScreenHeader(
+            title = "Profiles",
+            onBack = onBack,
+            actions = {
+                IconButton(onClick = onPingAll, enabled = !isBusy && profiles.isNotEmpty()) {
+                    Icon(Icons.Outlined.Speed, contentDescription = "Ping all", tint = OpenBoxColors.TextSecondary)
+                }
+            }
+        )
+
+        if (isBusy) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                color = OpenBoxColors.Connected,
+                trackColor = OpenBoxColors.SurfaceElevated
+            )
+        }
+
+        // Soft tonal "+ Add profile" pill matching calm minimal layout
+        Row(
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilledTonalButton(
+                onClick = onAddProfile,
+                shape = RoundedCornerShape(24.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = OpenBoxColors.SoftAction,
+                    contentColor = OpenBoxColors.TextPrimary
+                ),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Add profile", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+
+        if (groups.size > 2) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(groups) { g ->
+                    FilterChip(
+                        selected = selectedGroup == g,
+                        onClick = { selectedGroup = g },
+                        label = { Text(g) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = OpenBoxColors.SoftAction,
+                            selectedLabelColor = OpenBoxColors.TextPrimary
+                        )
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        CalmHairline()
+
+        if (visible.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "No profiles yet. Tap Add profile to import an ovpn:// link or .ovpn file.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = OpenBoxColors.TextSecondary
+                )
+            }
+        } else {
+            LazyColumn(modifier = Modifier.weight(1f)) {
+                items(visible, key = { it.id }) { p ->
+                    val selected = p.id == activeProfileId
+                    var menuOpen by remember { mutableStateOf(false) }
+
+                    val ms = p.lastLatencyMs
+                    val msText = when {
+                        ms == null -> null
+                        ms < 0 -> "timeout"
+                        else -> "$ms ms"
+                    }
+                    val subtitleParts = buildList {
+                        if (selected) add("Selected")
+                        add("${p.server}:${p.port}")
+                        add(p.proto.uppercase())
+                        if (msText != null) add(msText)
+                    }
+
+                    RadioOptionRow(
+                        title = p.name,
+                        subtitle = subtitleParts.joinToString(" • "),
+                        selected = selected,
+                        onClick = { onSelect(p) },
+                        trailing = {
+                            Box {
+                                IconButton(onClick = { menuOpen = true }) {
+                                    Icon(
+                                        Icons.Default.MoreVert,
+                                        contentDescription = "Options",
+                                        tint = OpenBoxColors.TextSecondary
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = menuOpen,
+                                    onDismissRequest = { menuOpen = false },
+                                    containerColor = OpenBoxColors.SurfaceElevated
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Share / QR / JSON") },
+                                        leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                                        onClick = { menuOpen = false; onShare(p) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Edit") },
+                                        leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                                        onClick = { menuOpen = false; onEdit(p) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete", color = OpenBoxColors.Error) },
+                                        leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = OpenBoxColors.Error) },
+                                        onClick = { menuOpen = false; onDelete(p) }
+                                    )
+                                }
+                            }
+                        }
+                    )
+                    CalmHairline()
+                }
+            }
+        }
+    }
+}

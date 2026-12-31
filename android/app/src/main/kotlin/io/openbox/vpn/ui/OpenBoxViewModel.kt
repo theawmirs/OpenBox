@@ -333,7 +333,7 @@ class OpenBoxViewModel(application: Application) : AndroidViewModel(application)
         val base = _settings.value.toRoutingOptions(localPaths)
         val opts = if (includeFileLog) {
             val logPath = File(app.filesDir, OpenBoxVpnService.LOG_FILE_NAME).absolutePath
-            base.copy(logOutputPath = logPath, logLevel = "debug")
+            base.copy(logOutputPath = logPath, logLevel = "info")
         } else {
             base
         }

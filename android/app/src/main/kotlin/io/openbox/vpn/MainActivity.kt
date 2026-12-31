@@ -9,37 +9,65 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import io.openbox.vpn.data.OpenBoxProfile
 import io.openbox.vpn.data.VpnConnectionState
-import io.openbox.vpn.ui.AppTab
-import io.openbox.vpn.ui.ImportSheet
+import io.openbox.vpn.ui.AddProfileScreen
+import io.openbox.vpn.ui.CustomRulesScreen
+import io.openbox.vpn.ui.DnsPrivacyScreen
+import io.openbox.vpn.ui.HomeScreen
 import io.openbox.vpn.ui.LogsScreen
-import io.openbox.vpn.ui.OpenBoxBottomNav
 import io.openbox.vpn.ui.OpenBoxViewModel
 import io.openbox.vpn.ui.ProfileEditDialog
 import io.openbox.vpn.ui.ProfilesScreen
-import io.openbox.vpn.ui.RoutingScreen
+import io.openbox.vpn.ui.RoutingModeScreen
+import io.openbox.vpn.ui.RuleSetsScreen
+import io.openbox.vpn.ui.SettingsScreen
 import io.openbox.vpn.ui.ShareDialog
 import io.openbox.vpn.ui.SplitTunnelScreen
 import io.openbox.vpn.ui.SubscriptionsScreen
+import io.openbox.vpn.ui.theme.OpenBoxColors
 import io.openbox.vpn.ui.theme.OpenBoxTheme
+
+private enum class Route {
+    HOME,
+    PROFILES,
+    ADD_PROFILE,
+    SETTINGS,
+    ROUTING_MODE,
+    VPN_APPS,
+    DNS_PRIVACY,
+    CUSTOM_RULES,
+    SUBSCRIPTIONS,
+    RULE_SETS,
+    LOGS
+}
 
 class MainActivity : ComponentActivity() {
     private val viewModel: OpenBoxViewModel by viewModels()
@@ -58,8 +86,19 @@ class MainActivity : ComponentActivity() {
                 val apps by viewModel.installedApps.collectAsState()
                 val isBusy by viewModel.isBusy.collectAsState()
 
-                var activeTab by remember { mutableStateOf(AppTab.PROFILES) }
-                var showImportSheet by remember { mutableStateOf(false) }
+                val backStack = remember { mutableStateListOf(Route.HOME) }
+                val currentRoute = backStack.last()
+
+                fun navigate(route: Route) {
+                    if (backStack.last() != route) backStack.add(route)
+                }
+
+                fun goBack() {
+                    if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                }
+
+                BackHandler(enabled = backStack.size > 1) { goBack() }
+
                 var shareTarget by remember { mutableStateOf<OpenBoxProfile?>(null) }
                 var editTarget by remember { mutableStateOf<OpenBoxProfile?>(null) }
                 val snackbar = remember { SnackbarHostState() }
@@ -73,7 +112,7 @@ class MainActivity : ComponentActivity() {
 
                 val notifPermission = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission()
-                ) { /* optional notification permission */ }
+                ) { /* optional */ }
 
                 val vpnPermission = rememberLauncherForActivityResult(
                     ActivityResultContracts.StartActivityForResult()
@@ -96,15 +135,23 @@ class MainActivity : ComponentActivity() {
                                 ?.substringAfterLast('/')
                                 ?.removeSuffix(".ovpn")
                                 ?.ifBlank { "Imported" } ?: "Imported"
-                            viewModel.importText(text, fallbackName)
+                            if (viewModel.importText(text, fallbackName) && currentRoute == Route.ADD_PROFILE) {
+                                goBack()
+                            }
                         }
                     }
+                }
+
+                val activeProfile = remember(profiles, settings.activeProfileId) {
+                    profiles.firstOrNull { it.id == settings.activeProfileId } ?: profiles.firstOrNull()
                 }
 
                 val toggleConnect = {
                     val running = vpnState is VpnConnectionState.Connected || vpnState is VpnConnectionState.Connecting
                     if (running) {
                         viewModel.disconnect()
+                    } else if (activeProfile == null) {
+                        navigate(Route.ADD_PROFILE)
                     } else {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -119,71 +166,127 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Scaffold(
-                    snackbarHost = { SnackbarHost(snackbar) },
-                    bottomBar = {
-                        OpenBoxBottomNav(activeTab = activeTab, onSelect = { activeTab = it })
-                    }
-                ) { padding ->
+                    containerColor = OpenBoxColors.Canvas,
+                    snackbarHost = { SnackbarHost(snackbar) }
+                ) { innerPadding ->
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(padding)
+                            .background(OpenBoxColors.Canvas)
+                            .safeDrawingPadding()
+                            .padding(innerPadding)
                     ) {
-                        when (activeTab) {
-                            AppTab.PROFILES -> ProfilesScreen(
-                                profiles = profiles,
-                                settings = settings,
-                                vpnState = vpnState,
-                                isBusy = isBusy,
-                                onSelect = { viewModel.selectProfile(it.id) },
-                                onToggleConnect = toggleConnect,
-                                onOpenImport = { showImportSheet = true },
-                                onOpenLogs = { activeTab = AppTab.LOGS },
-                                onPingAll = { viewModel.pingAll() },
-                                onShare = { shareTarget = it },
-                                onEdit = { editTarget = it },
-                                onDelete = { viewModel.deleteProfile(it.id) }
-                            )
-                            AppTab.ROUTING -> RoutingScreen(
-                                settings = settings,
-                                isBusy = isBusy,
-                                onUpdateRuleSets = { viewModel.updateRuleSets() },
-                                onUpdate = { viewModel.updateSettings(it) }
-                            )
-                            AppTab.APPS -> SplitTunnelScreen(
-                                apps = apps,
-                                settings = settings,
-                                onEnsureLoaded = { viewModel.loadInstalledAppsIfNeeded() },
-                                onUpdate = { viewModel.updateSettings(it) }
-                            )
-                            AppTab.SUBS -> SubscriptionsScreen(
-                                subscriptions = subscriptions,
-                                isBusy = isBusy,
-                                onAdd = { name, url -> viewModel.addSubscription(name, url) },
-                                onRefresh = { viewModel.refreshSubscription(it) },
-                                onDelete = { viewModel.deleteSubscription(it.id) }
-                            )
-                            AppTab.LOGS -> LogsScreen(
-                                logs = logs,
-                                onCopyAll = { copyToClipboard("OpenBox logs", it) },
-                                onClear = { viewModel.clearLogs() }
-                            )
+                        AnimatedContent(
+                            targetState = currentRoute,
+                            transitionSpec = {
+                                if (targetState == Route.HOME) {
+                                    (fadeIn() + slideInHorizontally { -it / 8 }) togetherWith
+                                        (fadeOut() + slideOutHorizontally { it / 8 })
+                                } else {
+                                    (fadeIn() + slideInHorizontally { it / 8 }) togetherWith
+                                        (fadeOut() + slideOutHorizontally { -it / 8 })
+                                }
+                            },
+                            label = "nav"
+                        ) { route ->
+                            when (route) {
+                                Route.HOME -> HomeScreen(
+                                    activeProfile = activeProfile,
+                                    settings = settings,
+                                    vpnState = vpnState,
+                                    onToggleConnect = toggleConnect,
+                                    onOpenProfiles = { navigate(Route.PROFILES) },
+                                    onOpenRouting = { navigate(Route.ROUTING_MODE) },
+                                    onOpenSettings = { navigate(Route.SETTINGS) },
+                                    onOpenLogs = { navigate(Route.LOGS) }
+                                )
+                                Route.PROFILES -> ProfilesScreen(
+                                    profiles = profiles,
+                                    activeProfileId = activeProfile?.id,
+                                    isBusy = isBusy,
+                                    onBack = { goBack() },
+                                    onAddProfile = { navigate(Route.ADD_PROFILE) },
+                                    onPingAll = { viewModel.pingAll() },
+                                    onSelect = { viewModel.selectProfile(it.id) },
+                                    onShare = { shareTarget = it },
+                                    onEdit = { editTarget = it },
+                                    onDelete = { viewModel.deleteProfile(it.id) }
+                                )
+                                Route.ADD_PROFILE -> AddProfileScreen(
+                                    onBack = { goBack() },
+                                    onPasteClipboard = {
+                                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
+                                        if (viewModel.importText(text, "Clipboard")) goBack()
+                                    },
+                                    onPickFile = { openOvpnFile.launch(arrayOf("*/*")) },
+                                    onImportText = {
+                                        if (viewModel.importText(it, "Pasted")) goBack()
+                                    },
+                                    onOpenSubscriptions = { navigate(Route.SUBSCRIPTIONS) }
+                                )
+                                Route.SETTINGS -> SettingsScreen(
+                                    settings = settings,
+                                    subscriptionCount = subscriptions.size,
+                                    onBack = { goBack() },
+                                    onOpenRoutingMode = { navigate(Route.ROUTING_MODE) },
+                                    onOpenVpnApps = { navigate(Route.VPN_APPS) },
+                                    onOpenDnsPrivacy = { navigate(Route.DNS_PRIVACY) },
+                                    onOpenCustomRules = { navigate(Route.CUSTOM_RULES) },
+                                    onOpenSubscriptions = { navigate(Route.SUBSCRIPTIONS) },
+                                    onOpenRuleSets = { navigate(Route.RULE_SETS) },
+                                    onOpenLogs = { navigate(Route.LOGS) }
+                                )
+                                Route.ROUTING_MODE -> RoutingModeScreen(
+                                    settings = settings,
+                                    onBack = { goBack() },
+                                    onSelect = { mode -> viewModel.updateSettings { it.copy(routingMode = mode) } }
+                                )
+                                Route.VPN_APPS -> SplitTunnelScreen(
+                                    apps = apps,
+                                    settings = settings,
+                                    onEnsureLoaded = { viewModel.loadInstalledAppsIfNeeded() },
+                                    onBack = { goBack() },
+                                    onSave = { mode, pkgs ->
+                                        viewModel.updateSettings {
+                                            it.copy(splitTunnelMode = mode, splitTunnelPackages = pkgs)
+                                        }
+                                    }
+                                )
+                                Route.DNS_PRIVACY -> DnsPrivacyScreen(
+                                    settings = settings,
+                                    onBack = { goBack() },
+                                    onUpdate = { viewModel.updateSettings(it) }
+                                )
+                                Route.CUSTOM_RULES -> CustomRulesScreen(
+                                    settings = settings,
+                                    onBack = { goBack() },
+                                    onUpdate = { viewModel.updateSettings(it) }
+                                )
+                                Route.SUBSCRIPTIONS -> SubscriptionsScreen(
+                                    subscriptions = subscriptions,
+                                    isBusy = isBusy,
+                                    onBack = { goBack() },
+                                    onAdd = { name, url -> viewModel.addSubscription(name, url) },
+                                    onRefresh = { viewModel.refreshSubscription(it) },
+                                    onDelete = { viewModel.deleteSubscription(it.id) }
+                                )
+                                Route.RULE_SETS -> RuleSetsScreen(
+                                    settings = settings,
+                                    isBusy = isBusy,
+                                    onBack = { goBack() },
+                                    onUpdateRuleSets = { viewModel.updateRuleSets() },
+                                    onUpdate = { viewModel.updateSettings(it) }
+                                )
+                                Route.LOGS -> LogsScreen(
+                                    logs = logs,
+                                    onBack = { goBack() },
+                                    onCopyAll = { copyToClipboard("OpenBox logs", it) },
+                                    onClear = { viewModel.clearLogs() }
+                                )
+                            }
                         }
                     }
-                }
-
-                if (showImportSheet) {
-                    ImportSheet(
-                        onDismiss = { showImportSheet = false },
-                        onImportClipboard = {
-                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-                            viewModel.importText(text, "Clipboard")
-                        },
-                        onPickOvpnFile = { openOvpnFile.launch(arrayOf("*/*")) },
-                        onImportManualText = { viewModel.importText(it, "Pasted") },
-                        onGoSubscriptions = { activeTab = AppTab.SUBS }
-                    )
                 }
 
                 shareTarget?.let { p ->

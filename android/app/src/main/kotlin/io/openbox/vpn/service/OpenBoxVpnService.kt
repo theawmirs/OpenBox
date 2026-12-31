@@ -83,10 +83,17 @@ class OpenBoxVpnService : VpnService() {
                     }
 
                     override fun onStarted() {
-                        currentState = STATE_CONNECTED
-                        connectedSinceMs = System.currentTimeMillis()
-                        promoteForeground("${getString(R.string.vpn_connected)} — $profileName")
+                        // Keep state at Connecting until sing-box logs "tunnel established"
+                        // so UI never falsely shows Connected during TCP/TLS handshake.
+                        currentState = STATE_CONNECTING
+                        promoteForeground(getString(R.string.vpn_connecting))
                         broadcastState()
+                        // Safety fallback if a static-key or future version uses a different log string.
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            if (currentState == STATE_CONNECTING && logTailRunning) {
+                                markConnected()
+                            }
+                        }, 15_000L)
                     }
 
                     override fun onStopped(error: String?) {
@@ -95,6 +102,13 @@ class OpenBoxVpnService : VpnService() {
                 }
             )
         }.start()
+    }
+
+    private fun markConnected() {
+        currentState = STATE_CONNECTED
+        connectedSinceMs = System.currentTimeMillis()
+        promoteForeground("${getString(R.string.vpn_connected)} — $currentProfileName")
+        broadcastState()
     }
 
     private fun stopTunnel(error: String?) {
@@ -185,6 +199,13 @@ class OpenBoxVpnService : VpnService() {
                                 val utf8 = String(line.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8)
                                 if (utf8.isNotBlank()) {
                                     broadcastLog(utf8)
+                                    if (utf8.contains("tunnel established") && currentState == STATE_CONNECTING) {
+                                        Handler(Looper.getMainLooper()).post {
+                                            if (currentState == STATE_CONNECTING && logTailRunning) {
+                                                markConnected()
+                                            }
+                                        }
+                                    }
                                     val termIdx = utf8.indexOf("client terminated:")
                                     if (termIdx >= 0 && currentState != STATE_DISCONNECTED) {
                                         val reason = utf8.substring(termIdx).trim()

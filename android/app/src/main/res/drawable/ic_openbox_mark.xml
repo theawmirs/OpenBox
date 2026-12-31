@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Clean geometric OpenBox emblem: open top cube inside shield proportions -->
+    <path
+        android:fillColor="#0B0E11"
+        android:pathData="M12,3.2L4.2,7.2l7.8,4l7.8,-4L12,3.2zM5.2,9.2v6.6L11,19v-6.7L5.2,9.2zM18.8,9.2L13,12.3V19l5.8,-3.2V9.2z" />
+</vector>
