@@ -42,6 +42,8 @@ class SingBoxProcessManager(
     @Volatile private var persistedUp = 0L
     @Volatile private var persistedDown = 0L
     @Volatile private var connected = false
+    @Volatile private var activeProxyMode = false
+    @Volatile private var activeProxyPort = 10808
 
     fun locateBinary(): File? {
         val isWin = System.getProperty("os.name").lowercase().contains("win")
@@ -80,10 +82,13 @@ class SingBoxProcessManager(
                 addProperty("tag", "mixed-in")
                 addProperty("listen", listenHost)
                 addProperty("listen_port", localPort)
-                addProperty("set_system_proxy", true)
+                // Managed directly by WindowsSystemProxy so Disconnect/Exit/crash never leaves ProxyEnable=1 stuck.
+                addProperty("set_system_proxy", false)
             }
             inbounds.add(mixed)
         } else {
+            // Give our dedicated Windows Wintun adapter a clean recognizable name.
+            inbounds.get(0).asJsonObject.addProperty("interface_name", "OpenBox")
             val probe = JsonObject().apply {
                 addProperty("type", "http")
                 addProperty("tag", "probe-in")
@@ -127,6 +132,8 @@ class SingBoxProcessManager(
         persistedUp = 0L
         persistedDown = 0L
         connected = false
+        activeProxyMode = settings.connectionMode == DesktopConnectionMode.SYSTEM_PROXY
+        activeProxyPort = settings.proxyPort.coerceIn(1024, 65535)
 
         val json = try {
             buildConfig(profile, settings)
@@ -172,6 +179,9 @@ class SingBoxProcessManager(
                         endpointAddr = if (resolvedIp.isNotEmpty() && port.isNotEmpty()) "$resolvedIp:$port" else target
                         connected = true
                         connectedSinceMs = System.currentTimeMillis()
+                        if (activeProxyMode) {
+                            WindowsSystemProxy.enable(activeProxyPort, onLog)
+                        }
                         onState(DesktopVpnState.Connected(currentProfileId, currentProfileName, connectedSinceMs))
                         onTraffic(LiveTrafficState(endpointAddr = endpointAddr))
                         startExitIpProbe(settings.proxyPort)
@@ -291,8 +301,11 @@ class SingBoxProcessManager(
 
     fun stop(error: String? = null) {
         val wasRunning = running
+        val hadProxy = activeProxyMode
+        val lastPort = activeProxyPort
         running = false
         connected = false
+        activeProxyMode = false
         flushDelta()
         prevConnUp = 0L
         prevConnDown = 0L
@@ -302,6 +315,11 @@ class SingBoxProcessManager(
         if (p != null) {
             p.destroy()
             if (!p.waitFor(2, TimeUnit.SECONDS)) p.destroyForcibly()
+        }
+        // Always restore Windows system proxy cleanly after stopping sing-box (even on error/crash).
+        if (hadProxy || wasRunning) {
+            WindowsSystemProxy.restore(onLog)
+            if (hadProxy) WindowsSystemProxy.cleanupStale(lastPort, onLog)
         }
         if (wasRunning || error != null) {
             onTraffic(LiveTrafficState())

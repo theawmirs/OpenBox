@@ -510,7 +510,7 @@ fun DesktopSettingsScreen(
             NavRow("Connection logs", "Troubleshoot connection issues", Icons.AutoMirrored.Outlined.ReceiptLong, onOpenLogs)
             Spacer(Modifier.height(22.dp))
             Column(Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) {
-                Text("OpenBox Desktop 0.3.3 • sing-box 1.14.12", style = MaterialTheme.typography.bodySmall, color = OpenBoxColors.TextMuted)
+                Text("OpenBox Desktop 0.3.4 • sing-box 1.14.12", style = MaterialTheme.typography.bodySmall, color = OpenBoxColors.TextMuted)
                 Spacer(Modifier.height(4.dp))
                 Text("GNU GPLv3 open-source client", style = MaterialTheme.typography.bodyMedium, color = OpenBoxColors.TextSecondary)
             }

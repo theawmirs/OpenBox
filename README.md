@@ -91,7 +91,7 @@ Features included:
 - **Security:** profile payloads and credentials encrypted at rest using **Android Keystore AES-256-GCM**.
 - **Routing & Split Tunneling:** `Global`, `Bypass LAN`, `Bypass LAN & Iran`, `Custom` modes, offline-bundled `.srs` rule sets (`geosite-private`, `geosite-ir`, `geoip-ir`, `geosite-category-ads-all`), Split DNS, Adblock, and per-app split tunneling.
 
-### 4. Desktop App (`desktop/`) — `v0.3.3`
+### 4. Desktop App (`desktop/`) — `v0.3.4`
 
 Compose for Desktop client mirroring the Android OpenBox UI and sharing the exact pure-Kotlin core (`ovpn://v1` codec, `.ovpn` parser, `sing-box` config builder) and offline `.srs` rule sets.
 
@@ -104,8 +104,8 @@ Compose for Desktop client mirroring the Android OpenBox UI and sharing the exac
    ```
    On Windows, copy `desktop/bin/sing-box.exe` into `build/compose/binaries/main/app/OpenBox/bin/` (or use `scripts/run-desktop.ps1`).
 3. Supported networking modes:
-   - **System Proxy (No Admin):** local mixed SOCKS5/HTTP proxy (customizable port, default `10808`, optional **Allow LAN connections** toggle + click-to-copy endpoint) + automatic Windows system proxy.
-   - **TUN Full VPN (Admin):** virtual interface routing all desktop traffic (run as Administrator).
+   - **TUN Full VPN (Admin — default):** dedicated Windows **Wintun** adapter named `OpenBox` routing all desktop TCP/UDP traffic (no Windows proxy registry edits).
+   - **System Proxy (optional):** local mixed SOCKS5/HTTP proxy (customizable port, default `10808`, optional **Allow LAN connections** toggle + click-to-copy endpoint) with automatic WinINet snapshot/restore and stale-proxy cleanup.
    - Live speed/data usage tracking via loopback Clash API (`127.0.0.1:19090`) and `Exit IP` probing.
 
 ## Compatibility Notes

@@ -40,7 +40,7 @@ data class DesktopSubscription(
 )
 
 data class DesktopSettings(
-    val connectionMode: DesktopConnectionMode = DesktopConnectionMode.SYSTEM_PROXY,
+    val connectionMode: DesktopConnectionMode = DesktopConnectionMode.TUN,
     val proxyPort: Int = 10808,
     val allowLanProxy: Boolean = false,
     val clashApiPort: Int = 19090,

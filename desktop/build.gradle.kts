@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "io.openbox.desktop"
-version = "0.3.3"
+version = "0.3.4"
 
 kotlin {
     jvmToolchain(17)
@@ -39,7 +39,7 @@ compose.desktop {
             targetFormats(TargetFormat.Exe, TargetFormat.Msi, TargetFormat.Deb, TargetFormat.Dmg)
             modules("jdk.unsupported")
             packageName = "OpenBox"
-            packageVersion = "0.3.3"
+            packageVersion = "0.3.4"
             description = "Lightweight open-source OpenVPN client powered by sing-box"
             vendor = "OpenBox"
             windows {

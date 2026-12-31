@@ -273,7 +273,7 @@ private fun WindowScope.OpenBoxWindowTitleBar(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "v0.3.3",
+                    "v0.3.4",
                     style = MaterialTheme.typography.labelSmall,
                     color = OpenBoxColors.TextMuted
                 )
@@ -394,8 +394,19 @@ private fun OpenBoxDesktopApp(
 
     DisposableEffect(Unit) {
         DesktopStore.ensureBundledRuleSets()
+        // Clean up any leftover loopback proxy left by a prior crash or forced shutdown.
+        Thread({
+            WindowsSystemProxy.cleanupStale(settingsRef[0].proxyPort) { msg ->
+                SwingUtilities.invokeLater { appendLog(msg) }
+            }
+        }, "openbox-proxy-cleanup").apply { isDaemon = true; start() }
+        val shutdownThread = Thread({ manager.stop() }, "openbox-shutdown-hook")
+        runCatching { Runtime.getRuntime().addShutdownHook(shutdownThread) }
         onRegisterShutdown { manager.stop() }
-        onDispose { manager.stop() }
+        onDispose {
+            runCatching { Runtime.getRuntime().removeShutdownHook(shutdownThread) }
+            manager.stop()
+        }
     }
 
     fun importText(raw: String, fallbackName: String): Boolean {
