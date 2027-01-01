@@ -28,6 +28,10 @@ class OpenBoxVpnService : VpnService() {
 
     private val engine: VpnEngine = VpnEngineFactory.create()
     @Volatile
+    private var sidecarProcess: Process? = null
+    @Volatile
+    private var activeSidecarEngine: String = ""
+    @Volatile
     private var logTailRunning: Boolean = false
     private var currentState: String = STATE_DISCONNECTED
     private var currentProfileId: String = ""
@@ -64,7 +68,9 @@ class OpenBoxVpnService : VpnService() {
                 probePort = intent.getIntExtra(EXTRA_PROBE_PORT, 0)
                 proxyOnlyMode = intent.getBooleanExtra(EXTRA_PROXY_MODE, false)
                 proxyPort = intent.getIntExtra(EXTRA_PROXY_PORT, 10808)
-                startTunnel(profileId, profileName)
+                activeSidecarEngine = intent.getStringExtra(EXTRA_SIDECAR_ENGINE).orEmpty()
+                val sidecarPort = intent.getIntExtra(EXTRA_SIDECAR_PORT, 0)
+                startTunnel(profileId, profileName, sidecarPort)
             }
             ACTION_STOP -> stopTunnel(null)
             ACTION_QUERY_STATUS -> broadcastState()
@@ -82,7 +88,84 @@ class OpenBoxVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun startTunnel(profileId: String, profileName: String) {
+    private fun sidecarBinaryFile(engineId: String): File? {
+        val base = io.openbox.vpn.core.EngineType.fromId(engineId).binaryBaseName ?: return null
+        val f = File(applicationInfo.nativeLibraryDir, "lib$base.so")
+        return f.takeIf { it.exists() && it.canExecute() }
+    }
+
+    private fun startSidecarAndWait(engineId: String, sidecarPort: Int): Boolean {
+        val specFile = File(filesDir, SIDECAR_SPEC_FILE_NAME)
+        if (!specFile.exists()) {
+            broadcastLog("ERROR: Missing sidecar spec file")
+            return false
+        }
+        val bin = sidecarBinaryFile(engineId)
+        if (bin == null) {
+            broadcastLog("ERROR: Native binary for '$engineId' is not bundled in this APK.")
+            return false
+        }
+        val specJson = com.google.gson.JsonParser.parseString(specFile.readText(Charsets.UTF_8)).asJsonObject
+        val args = specJson.getAsJsonArray("args").map { it.asString }
+        val readyMarker = specJson.get("readyMarker")?.asString.orEmpty()
+        val envObj = specJson.getAsJsonObject("env")
+        val workDir = File(filesDir, "sidecar/$engineId").apply { mkdirs() }
+
+        val pb = ProcessBuilder(listOf(bin.absolutePath) + args)
+            .directory(workDir)
+            .redirectErrorStream(true)
+        envObj?.entrySet()?.forEach { (k, v) -> pb.environment()[k] = v.asString }
+
+        broadcastLog("Starting $engineId sidecar on 127.0.0.1:$sidecarPort...")
+        val proc = try {
+            pb.start()
+        } catch (t: Throwable) {
+            broadcastLog("ERROR launching $engineId: ${t.message}")
+            return false
+        }
+        sidecarProcess = proc
+        val latch = java.util.concurrent.CountDownLatch(1)
+        Thread {
+            runCatching {
+                proc.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line ->
+                        if (line.isNotBlank()) broadcastLog("[${engineId.uppercase()}] $line")
+                        if (readyMarker.isNotEmpty() && line.contains(readyMarker, ignoreCase = true)) {
+                            latch.countDown()
+                        }
+                    }
+                }
+            }
+            latch.countDown()
+            if (currentState != STATE_DISCONNECTED && sidecarProcess === proc) {
+                val code = runCatching { proc.waitFor() }.getOrDefault(-1)
+                Handler(Looper.getMainLooper()).post {
+                    if (currentState != STATE_DISCONNECTED && sidecarProcess === proc) {
+                        stopTunnel("$engineId exited (code $code)")
+                    }
+                }
+            }
+        }.start()
+
+        val waitMs = if (engineId == "masterdns" || engineId == "cottendns") 45_000L else 25_000L
+        val deadline = System.currentTimeMillis() + waitMs
+        var portOpen = false
+        while (proc.isAlive && System.currentTimeMillis() < deadline) {
+            portOpen = runCatching {
+                java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", sidecarPort), 150) }
+                true
+            }.getOrDefault(false)
+            if (portOpen) break
+            Thread.sleep(150L)
+        }
+        if (!portOpen || !proc.isAlive) {
+            broadcastLog("ERROR: $engineId did not open local SOCKS5 port $sidecarPort within ${waitMs / 1000}s.")
+            return false
+        }
+        return true
+    }
+
+    private fun startTunnel(profileId: String, profileName: String, sidecarPort: Int = 0) {
         ensureChannel()
         currentProfileId = profileId
         currentProfileName = profileName
@@ -110,8 +193,19 @@ class OpenBoxVpnService : VpnService() {
         }
         val json = configFile.readText()
         startLogTail()
+        val isSidecar = activeSidecarEngine.isNotEmpty()
+        val sidecarId = activeSidecarEngine
 
         Thread {
+            if (isSidecar) {
+                if (!startSidecarAndWait(sidecarId, sidecarPort)) {
+                    Handler(Looper.getMainLooper()).post {
+                        stopTunnel("Failed to start $sidecarId core")
+                    }
+                    return@Thread
+                }
+                connectedEndpoint = "${sidecarId.uppercase()} • 127.0.0.1:$sidecarPort"
+            }
             engine.start(
                 this,
                 json,
@@ -121,6 +215,14 @@ class OpenBoxVpnService : VpnService() {
                     }
 
                     override fun onStarted() {
+                        if (isSidecar) {
+                            Handler(Looper.getMainLooper()).postDelayed({
+                                if (currentState == STATE_CONNECTING && logTailRunning) {
+                                    markConnected()
+                                }
+                            }, 400L)
+                            return
+                        }
                         // Keep state at Connecting until sing-box logs "tunnel established"
                         // so UI never falsely shows Connected during TCP/TLS handshake.
                         currentState = STATE_CONNECTING
@@ -245,6 +347,15 @@ class OpenBoxVpnService : VpnService() {
         resolvedServerIp = ""
         logTailRunning = false
         engine.stop()
+        val sp = sidecarProcess
+        sidecarProcess = null
+        activeSidecarEngine = ""
+        if (sp != null) {
+            runCatching { sp.destroy() }
+            runCatching {
+                if (!sp.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) sp.destroyForcibly()
+            }
+        }
         currentState = if (error.isNullOrBlank()) STATE_DISCONNECTED else STATE_ERROR
         lastError = error.orEmpty()
         connectedSinceMs = 0L
@@ -412,6 +523,7 @@ class OpenBoxVpnService : VpnService() {
 
     companion object {
         const val CONFIG_FILE_NAME = "active_config.json"
+        const val SIDECAR_SPEC_FILE_NAME = "active_sidecar.json"
         const val LOG_FILE_NAME = "sing-box/openbox.log"
         const val CHANNEL_ID = "openbox_vpn_channel"
         const val NOTIF_ID = 1001
@@ -437,6 +549,8 @@ class OpenBoxVpnService : VpnService() {
         const val EXTRA_PROBE_PORT = "probe_port"
         const val EXTRA_PROXY_MODE = "proxy_mode"
         const val EXTRA_PROXY_PORT = "proxy_port"
+        const val EXTRA_SIDECAR_ENGINE = "sidecar_engine"
+        const val EXTRA_SIDECAR_PORT = "sidecar_port"
         const val EXTRA_LOG_LINE = "log_line"
 
         const val STATE_DISCONNECTED = "disconnected"

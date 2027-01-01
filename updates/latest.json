@@ -1,0 +1,23 @@
+{
+  "android": {
+    "version": "0.5.0",
+    "version_code": 22,
+    "notes": "Added optional OpenBox Account login in Settings with automatic OpenBox system profile sync (non-OpenVPN configs), logout cleanup, and locked system profiles (no share/edit/delete; preserved by Remove all).",
+    "apks": {
+      "arm64-v8a": "http://31.57.63.145/openbox-updates/app-arm64-v8a-release.apk",
+      "armeabi-v7a": "http://31.57.63.145/openbox-updates/app-armeabi-v7a-release.apk",
+      "x86_64": "http://31.57.63.145/openbox-updates/app-x86_64-release.apk"
+    },
+    "sha256": {
+      "arm64-v8a": "0f2d5775a7db541a17b8beccbfc3aaa8b2075f8dfddfb3f05f8b503a434950b2",
+      "armeabi-v7a": "64c13153a45a643fd23ceaeace2c3bef65f6a996f79a202e340138f1289bb7ec",
+      "x86_64": "c42cb50d124bcd8cc1063492183249b1929a0e4dc764d38958bd96aa790cd21a"
+    }
+  },
+  "windows": {
+    "version": "0.3.5",
+    "notes": "Desktop release not published to server yet.",
+    "url": "",
+    "sha256": ""
+  }
+}

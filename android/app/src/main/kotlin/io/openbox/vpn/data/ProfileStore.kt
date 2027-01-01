@@ -98,6 +98,22 @@ class ProfileStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
         writableDatabase.delete("profiles", "id = ?", arrayOf(id))
     }
 
+    fun deleteAllProfiles() {
+        writableDatabase.delete("profiles", null, null)
+    }
+
+    fun deleteNonSystemProfiles(systemSubId: String) {
+        writableDatabase.delete(
+            "profiles",
+            "subscription_id IS NULL OR subscription_id != ?",
+            arrayOf(systemSubId)
+        )
+    }
+
+    fun deleteProfilesForSubscription(subscriptionId: String) {
+        writableDatabase.delete("profiles", "subscription_id = ?", arrayOf(subscriptionId))
+    }
+
     fun replaceProfilesForSubscription(subscriptionId: String, profiles: List<OpenBoxProfile>) {
         val db = writableDatabase
         db.beginTransaction()

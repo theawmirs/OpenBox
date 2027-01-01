@@ -52,7 +52,7 @@ fun AddProfileScreen(
         Column(modifier = Modifier.padding(horizontal = 24.dp)) {
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Import an ovpn://v1 link, a raw .ovpn config, or sync a subscription.",
+                text = "Import ovpn://, .ovpn, skirk:, goose://, flow://, DNS tunnels (masterdns://, cottendns://, soar://, dnstt://, noizdns://, vaydns://, slipstream://), or a subscription.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = OpenBoxColors.TextSecondary
             )
@@ -62,7 +62,7 @@ fun AddProfileScreen(
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
-                placeholder = { Text("Profile text (ovpn:// or .ovpn)", color = OpenBoxColors.TextMuted) },
+                placeholder = { Text("ovpn://, skirk:, goose://, flow://, soar://, dnstt://…", color = OpenBoxColors.TextMuted) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(112.dp),
@@ -96,7 +96,7 @@ fun AddProfileScreen(
 
             SimpleActionRow(
                 icon = Icons.Outlined.FolderOpen,
-                label = "Choose .ovpn file",
+                label = "Choose profile file (.ovpn / .skirk / .json)",
                 onClick = onPickFile
             )
             SimpleActionRow(

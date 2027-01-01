@@ -26,6 +26,9 @@ android/keystore.properties
 android/app/libs/*.aar
 !android/app/libs/.gitkeep
 
+# Generated sidecar engine binaries
+android/app/src/main/jniLibs/*/*.so
+
 # Desktop build & downloaded binaries
 desktop/.gradle/
 desktop/.kotlin/

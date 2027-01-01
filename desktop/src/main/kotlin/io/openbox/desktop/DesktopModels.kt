@@ -1,7 +1,12 @@
 package io.openbox.desktop
 
+import io.openbox.vpn.core.AppThemeMode
+import io.openbox.vpn.core.EngineSettings
+import io.openbox.vpn.core.OpenBoxAuthClient
+import io.openbox.vpn.core.ProfileSortMode
 import io.openbox.vpn.core.RoutingMode
 import io.openbox.vpn.core.RoutingOptions
+import io.openbox.vpn.core.UpdateChecker
 import java.time.LocalDate
 
 enum class DesktopConnectionMode(val id: String, val label: String, val description: String) {
@@ -29,7 +34,10 @@ data class DesktopProfile(
     val subscriptionId: String? = null,
     val lastLatencyMs: Int? = null,
     val createdAt: Long = System.currentTimeMillis()
-)
+) {
+    val isSystem: Boolean
+        get() = subscriptionId == OpenBoxAuthClient.SYSTEM_SUBSCRIPTION_ID
+}
 
 data class DesktopSubscription(
     val id: String = "",
@@ -58,8 +66,16 @@ data class DesktopSettings(
     val geoIpIrUrl: String = RoutingOptions.DEFAULT_GEOIP_IR_URL,
     val geoSiteAdsUrl: String = RoutingOptions.DEFAULT_GEOSITE_ADS_URL,
     val geoSitePrivateUrl: String = RoutingOptions.DEFAULT_GEOSITE_PRIVATE_URL,
-    val activeProfileId: String? = null
+    val activeProfileId: String? = null,
+    val profileSortMode: ProfileSortMode = ProfileSortMode.DEFAULT,
+    val autoUpdateEnabled: Boolean = true,
+    val updateManifestUrl: String = UpdateChecker.DEFAULT_MANIFEST_URL,
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
+    val engineSettings: EngineSettings = EngineSettings(),
+    val authUsername: String = "",
+    val authToken: String = ""
 ) {
+    val isLoggedIn: Boolean get() = authToken.isNotBlank() && authUsername.isNotBlank()
     fun toRoutingOptions(localRuleSetPaths: Map<String, String>): RoutingOptions = RoutingOptions(
         mode = routingMode,
         blockAds = blockAds,

@@ -7,16 +7,22 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.google.gson.Gson
+import io.openbox.vpn.core.AppThemeMode
 import io.openbox.vpn.core.ConnectionMode
+import io.openbox.vpn.core.EngineSettings
+import io.openbox.vpn.core.ProfileSortMode
 import io.openbox.vpn.core.RoutingMode
 import io.openbox.vpn.core.RoutingOptions
 import io.openbox.vpn.core.SplitTunnelMode
+import io.openbox.vpn.core.UpdateChecker
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore(name = "openbox_settings")
 
 class SettingsRepository(private val context: Context) {
+    private val gson = Gson()
 
     private object Keys {
         val CONNECTION_MODE = stringPreferencesKey("connection_mode")
@@ -39,7 +45,18 @@ class SettingsRepository(private val context: Context) {
         val GEOSITE_ADS_URL = stringPreferencesKey("geosite_ads_url")
         val GEOSITE_PRIVATE_URL = stringPreferencesKey("geosite_private_url")
         val ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
+        val PROFILE_SORT_MODE = stringPreferencesKey("profile_sort_mode")
+        val AUTO_UPDATE_ENABLED = booleanPreferencesKey("auto_update_enabled")
+        val UPDATE_MANIFEST_URL = stringPreferencesKey("update_manifest_url")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val ENGINE_SETTINGS_JSON = stringPreferencesKey("engine_settings_json")
+        val AUTH_USERNAME = stringPreferencesKey("auth_username")
+        val AUTH_TOKEN = stringPreferencesKey("auth_token")
     }
+
+    private fun decodeEngineSettings(json: String?): EngineSettings =
+        if (json.isNullOrBlank()) EngineSettings()
+        else runCatching { gson.fromJson(json, EngineSettings::class.java) }.getOrNull() ?: EngineSettings()
 
     private fun migrateLegacyIrUrl(stored: String?): String = when {
         stored.isNullOrBlank() -> RoutingOptions.DEFAULT_GEOSITE_IR_URL
@@ -74,7 +91,14 @@ class SettingsRepository(private val context: Context) {
             geoIpIrUrl = p[Keys.GEOIP_IR_URL] ?: RoutingOptions.DEFAULT_GEOIP_IR_URL,
             geoSiteAdsUrl = p[Keys.GEOSITE_ADS_URL] ?: RoutingOptions.DEFAULT_GEOSITE_ADS_URL,
             geoSitePrivateUrl = p[Keys.GEOSITE_PRIVATE_URL] ?: RoutingOptions.DEFAULT_GEOSITE_PRIVATE_URL,
-            activeProfileId = p[Keys.ACTIVE_PROFILE_ID]
+            activeProfileId = p[Keys.ACTIVE_PROFILE_ID],
+            profileSortMode = ProfileSortMode.fromId(p[Keys.PROFILE_SORT_MODE]),
+            autoUpdateEnabled = p[Keys.AUTO_UPDATE_ENABLED] ?: true,
+            updateManifestUrl = p[Keys.UPDATE_MANIFEST_URL]?.takeIf { it.isNotBlank() } ?: UpdateChecker.DEFAULT_MANIFEST_URL,
+            themeMode = AppThemeMode.fromId(p[Keys.THEME_MODE]),
+            engineSettings = decodeEngineSettings(p[Keys.ENGINE_SETTINGS_JSON]),
+            authUsername = p[Keys.AUTH_USERNAME].orEmpty(),
+            authToken = p[Keys.AUTH_TOKEN].orEmpty()
         )
     }
 
@@ -100,7 +124,14 @@ class SettingsRepository(private val context: Context) {
                 geoIpIrUrl = p[Keys.GEOIP_IR_URL] ?: RoutingOptions.DEFAULT_GEOIP_IR_URL,
                 geoSiteAdsUrl = p[Keys.GEOSITE_ADS_URL] ?: RoutingOptions.DEFAULT_GEOSITE_ADS_URL,
                 geoSitePrivateUrl = p[Keys.GEOSITE_PRIVATE_URL] ?: RoutingOptions.DEFAULT_GEOSITE_PRIVATE_URL,
-                activeProfileId = p[Keys.ACTIVE_PROFILE_ID]
+                activeProfileId = p[Keys.ACTIVE_PROFILE_ID],
+                profileSortMode = ProfileSortMode.fromId(p[Keys.PROFILE_SORT_MODE]),
+                autoUpdateEnabled = p[Keys.AUTO_UPDATE_ENABLED] ?: true,
+                updateManifestUrl = p[Keys.UPDATE_MANIFEST_URL]?.takeIf { it.isNotBlank() } ?: UpdateChecker.DEFAULT_MANIFEST_URL,
+                themeMode = AppThemeMode.fromId(p[Keys.THEME_MODE]),
+                engineSettings = decodeEngineSettings(p[Keys.ENGINE_SETTINGS_JSON]),
+                authUsername = p[Keys.AUTH_USERNAME].orEmpty(),
+                authToken = p[Keys.AUTH_TOKEN].orEmpty()
             )
             val next = transform(current)
             p[Keys.CONNECTION_MODE] = next.connectionMode.id
@@ -127,6 +158,13 @@ class SettingsRepository(private val context: Context) {
             } else {
                 p.remove(Keys.ACTIVE_PROFILE_ID)
             }
+            p[Keys.PROFILE_SORT_MODE] = next.profileSortMode.id
+            p[Keys.AUTO_UPDATE_ENABLED] = next.autoUpdateEnabled
+            p[Keys.UPDATE_MANIFEST_URL] = next.updateManifestUrl.trim().ifBlank { UpdateChecker.DEFAULT_MANIFEST_URL }
+            p[Keys.THEME_MODE] = next.themeMode.id
+            p[Keys.ENGINE_SETTINGS_JSON] = gson.toJson(next.engineSettings)
+            p[Keys.AUTH_USERNAME] = next.authUsername
+            p[Keys.AUTH_TOKEN] = next.authToken
         }
     }
 }

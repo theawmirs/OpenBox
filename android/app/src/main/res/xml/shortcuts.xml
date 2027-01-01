@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="connect_vpn"
+        android:enabled="true"
+        android:icon="@drawable/ic_vpn_tile"
+        android:shortcutShortLabel="@string/shortcut_connect_short"
+        android:shortcutLongLabel="@string/shortcut_connect_long">
+        <intent
+            android:action="io.openbox.vpn.ACTION_SHORTCUT_CONNECT"
+            android:targetPackage="io.openbox.vpn"
+            android:targetClass="io.openbox.vpn.MainActivity" />
+    </shortcut>
+</shortcuts>

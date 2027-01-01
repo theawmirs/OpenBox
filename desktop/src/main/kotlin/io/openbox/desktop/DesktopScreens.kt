@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.automirrored.outlined.Rule
+import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.AccountCircle
@@ -47,12 +49,16 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -60,6 +66,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -89,8 +97,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.openbox.vpn.core.AppThemeMode
 import io.openbox.vpn.core.ByteFormat
+import io.openbox.vpn.core.EngineType
+import io.openbox.vpn.core.ProfileSortMode
 import io.openbox.vpn.core.RoutingMode
+import io.openbox.vpn.core.SidecarProfileCodec
+import io.openbox.vpn.core.UpdateState
+import io.openbox.vpn.core.sortProfiles
 import kotlinx.coroutines.delay
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -178,7 +192,10 @@ fun DesktopHomeScreen(
     }
     val subtitle = when (vpnState) {
         DesktopVpnState.Disconnected -> "OpenBox isn't routing traffic."
-        is DesktopVpnState.Connecting -> "Establishing OpenVPN tunnel to ${vpnState.profileName}…"
+        is DesktopVpnState.Connecting -> {
+            val engLabel = activeProfile?.let { SidecarProfileCodec.detectEngine(it.ovpnUri).label } ?: "VPN"
+            "Establishing $engLabel tunnel to ${vpnState.profileName}…"
+        }
         is DesktopVpnState.Connected -> {
             val sec = ((nowMs - vpnState.sinceMs) / 1000L).coerceAtLeast(0L)
             "${vpnState.profileName} • %02d:%02d".format(sec / 60, sec % 60)
@@ -334,37 +351,132 @@ fun DesktopHomeScreen(
 fun DesktopProfilesScreen(
     profiles: List<DesktopProfile>,
     activeId: String?,
+    sortMode: ProfileSortMode,
+    pingingIds: Set<String>,
     isBusy: Boolean,
     onBack: () -> Unit,
     onAdd: () -> Unit,
     onPingAll: () -> Unit,
+    onPingOne: (DesktopProfile) -> Unit,
+    onSortModeChange: (ProfileSortMode) -> Unit,
     onSelect: (DesktopProfile) -> Unit,
     onShare: (DesktopProfile) -> Unit,
     onEdit: (DesktopProfile) -> Unit,
-    onDelete: (DesktopProfile) -> Unit
+    onDelete: (DesktopProfile) -> Unit,
+    onDeleteAll: () -> Unit
 ) {
+    var selectedCategory by remember { mutableStateOf<io.openbox.vpn.core.EngineCategory?>(null) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
+    var confirmRemoveAll by remember { mutableStateOf(false) }
+    val availableCategories = remember(profiles) {
+        io.openbox.vpn.core.EngineCategory.entries.filter { cat ->
+            profiles.any { SidecarProfileCodec.detectEngine(it.ovpnUri).category == cat }
+        }
+    }
+    val categoryFiltered = remember(profiles, selectedCategory) {
+        val cat = selectedCategory ?: return@remember profiles
+        profiles.filter { SidecarProfileCodec.detectEngine(it.ovpnUri).category == cat }
+    }
+    val visible = remember(categoryFiltered, sortMode) {
+        sortProfiles(
+            categoryFiltered,
+            sortMode,
+            nameSelector = { it.name },
+            latencySelector = { it.lastLatencyMs },
+            typeSelector = { SidecarProfileCodec.detectEngine(it.ovpnUri).label }
+        )
+    }
     Column(Modifier.fillMaxSize().background(OpenBoxColors.Canvas)) {
         SubScreenHeader("Profiles", onBack) {
             IconButton(onClick = onPingAll, enabled = !isBusy && profiles.isNotEmpty()) {
                 Icon(Icons.Outlined.Speed, "Ping all", tint = OpenBoxColors.TextSecondary)
             }
+            IconButton(onClick = { confirmRemoveAll = true }, enabled = !isBusy && profiles.any { !it.isSystem }) {
+                Icon(Icons.Outlined.DeleteSweep, "Remove all profiles", tint = OpenBoxColors.Error)
+            }
         }
         if (isBusy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = OpenBoxColors.Connected, trackColor = OpenBoxColors.SurfaceElevated)
-        Row(Modifier.padding(horizontal = 24.dp, vertical = 10.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             FilledTonalButton(onClick = onAdd, shape = RoundedCornerShape(24.dp), colors = ButtonDefaults.filledTonalButtonColors(OpenBoxColors.SoftAction, OpenBoxColors.TextPrimary)) {
                 Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Add profile")
             }
+            Box {
+                FilledTonalButton(
+                    onClick = { sortMenuOpen = true },
+                    shape = RoundedCornerShape(24.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = OpenBoxColors.SurfaceElevated,
+                        contentColor = if (sortMode == ProfileSortMode.DEFAULT) OpenBoxColors.TextSecondary else OpenBoxColors.Connected
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.Sort, "Sort", modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(sortMode.label, style = MaterialTheme.typography.labelMedium)
+                }
+                DropdownMenu(sortMenuOpen, { sortMenuOpen = false }, containerColor = OpenBoxColors.SurfaceElevated) {
+                    ProfileSortMode.entries.forEach { mode ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (mode == ProfileSortMode.DEFAULT) "Default order" else "Sort by ${mode.label}",
+                                    color = if (mode == sortMode) OpenBoxColors.Connected else OpenBoxColors.TextPrimary,
+                                    fontWeight = if (mode == sortMode) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            },
+                            onClick = {
+                                sortMenuOpen = false
+                                onSortModeChange(mode)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        if (availableCategories.size > 1) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    FilterChip(
+                        selected = selectedCategory == null,
+                        onClick = { selectedCategory = null },
+                        label = { Text("All (${profiles.size})") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = OpenBoxColors.ConnectedTint,
+                            selectedLabelColor = OpenBoxColors.Connected
+                        )
+                    )
+                }
+                items(availableCategories) { cat ->
+                    val count = profiles.count { SidecarProfileCodec.detectEngine(it.ovpnUri).category == cat }
+                    FilterChip(
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = cat },
+                        label = { Text("${cat.label} ($count)") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = OpenBoxColors.ConnectedTint,
+                            selectedLabelColor = OpenBoxColors.Connected
+                        )
+                    )
+                }
+            }
         }
         CalmHairline()
-        if (profiles.isEmpty()) {
+        if (visible.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                 Text("No profiles yet. Tap Add profile to import an ovpn:// link or .ovpn file.", color = OpenBoxColors.TextSecondary)
             }
         } else {
             LazyColumn(Modifier.weight(1f)) {
-                items(profiles, key = { it.id }) { p ->
+                items(visible, key = { it.id }) { p ->
                     val selected = p.id == activeId
                     var menuOpen by remember { mutableStateOf(false) }
                     Row(
@@ -389,17 +501,30 @@ fun DesktopProfilesScreen(
                             Text("${p.server}:${p.port}", style = MaterialTheme.typography.bodySmall, color = OpenBoxColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val eng = SidecarProfileCodec.detectEngine(p.ovpnUri)
                                 Surface(
                                     color = if (p.proto.equals("tcp", true)) OpenBoxColors.SoftAction else OpenBoxColors.ConnectedTint,
                                     shape = RoundedCornerShape(6.dp)
                                 ) {
                                     Text(
-                                        p.proto.uppercase(),
+                                        if (eng == EngineType.OPENVPN) p.proto.uppercase() else eng.shortBadge,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (p.proto.equals("tcp", true)) OpenBoxColors.TextPrimary else OpenBoxColors.Connected,
                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                     )
+                                }
+                                if (p.isSystem) {
+                                    Surface(color = OpenBoxColors.SurfaceElevated, shape = RoundedCornerShape(6.dp)) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.Lock, null, tint = OpenBoxColors.Connected, modifier = Modifier.size(11.dp))
+                                            Text("OpenBox", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = OpenBoxColors.Connected)
+                                        }
+                                    }
                                 }
                                 if (selected) {
                                     Text("Selected", style = MaterialTheme.typography.labelSmall, color = OpenBoxColors.Connected)
@@ -408,20 +533,29 @@ fun DesktopProfilesScreen(
                         }
                         Spacer(Modifier.width(8.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            p.lastLatencyMs?.let { ms ->
-                                val c = OpenBoxColors.latencyColor(ms)
-                                Row(Modifier.padding(end = 4.dp).clip(RoundedCornerShape(99.dp)).background(c.copy(alpha = 0.14f)).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Box(Modifier.size(6.dp).clip(CircleShape).background(c))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(if (ms < 0) "timeout" else "$ms ms", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = c)
+                            if (p.id in pingingIds) {
+                                Row(Modifier.padding(end = 4.dp).clip(RoundedCornerShape(99.dp)).background(OpenBoxColors.SurfaceElevated).padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("…", style = MaterialTheme.typography.labelSmall, color = OpenBoxColors.TextSecondary)
+                                }
+                            } else {
+                                p.lastLatencyMs?.let { ms ->
+                                    val c = OpenBoxColors.latencyColor(ms)
+                                    Row(Modifier.padding(end = 4.dp).clip(RoundedCornerShape(99.dp)).background(c.copy(alpha = 0.14f)).clickable { onPingOne(p) }.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.size(6.dp).clip(CircleShape).background(c))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(if (ms < 0) "timeout" else "$ms ms", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = c)
+                                    }
                                 }
                             }
                             Box {
                                 IconButton({ menuOpen = true }) { Icon(Icons.Default.MoreVert, "Options", tint = OpenBoxColors.TextSecondary) }
                                 DropdownMenu(menuOpen, { menuOpen = false }, containerColor = OpenBoxColors.SurfaceElevated) {
-                                    DropdownMenuItem({ Text("Share / QR / JSON") }, { menuOpen = false; onShare(p) }, leadingIcon = { Icon(Icons.Outlined.Share, null) })
-                                    DropdownMenuItem({ Text("Edit") }, { menuOpen = false; onEdit(p) }, leadingIcon = { Icon(Icons.Outlined.Edit, null) })
-                                    DropdownMenuItem({ Text("Delete", color = OpenBoxColors.Error) }, { menuOpen = false; onDelete(p) }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = OpenBoxColors.Error) })
+                                    DropdownMenuItem({ Text("Ping") }, { menuOpen = false; onPingOne(p) }, leadingIcon = { Icon(Icons.Outlined.Speed, null) })
+                                    if (!p.isSystem) {
+                                        DropdownMenuItem({ Text("Share / QR / JSON") }, { menuOpen = false; onShare(p) }, leadingIcon = { Icon(Icons.Outlined.Share, null) })
+                                        DropdownMenuItem({ Text("Edit") }, { menuOpen = false; onEdit(p) }, leadingIcon = { Icon(Icons.Outlined.Edit, null) })
+                                        DropdownMenuItem({ Text("Delete", color = OpenBoxColors.Error) }, { menuOpen = false; onDelete(p) }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = OpenBoxColors.Error) })
+                                    }
                                 }
                             }
                         }
@@ -430,6 +564,31 @@ fun DesktopProfilesScreen(
                 }
             }
         }
+    }
+    if (confirmRemoveAll) {
+        val customCount = profiles.count { !it.isSystem }
+        val hasSys = profiles.any { it.isSystem }
+        AlertDialog(
+            onDismissRequest = { confirmRemoveAll = false },
+            containerColor = OpenBoxColors.SurfaceElevated,
+            title = { Text("Remove custom profiles?", color = OpenBoxColors.TextPrimary) },
+            text = {
+                Text(
+                    if (hasSys) "This will delete $customCount custom profile(s). OpenBox system profiles stay until you log out."
+                    else "This will delete all $customCount saved profiles.",
+                    color = OpenBoxColors.TextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemoveAll = false
+                    onDeleteAll()
+                }) { Text("Remove all", color = OpenBoxColors.Error, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveAll = false }) { Text("Cancel", color = OpenBoxColors.TextSecondary) }
+            }
+        )
     }
 }
 
@@ -446,12 +605,12 @@ fun DesktopAddProfileScreen(
         SubScreenHeader("Add profile", onBack)
         Column(Modifier.padding(horizontal = 24.dp)) {
             Spacer(Modifier.height(8.dp))
-            Text("Import an ovpn://v1 link, a raw .ovpn config, or sync a subscription.", style = MaterialTheme.typography.bodyLarge, color = OpenBoxColors.TextSecondary)
+            Text("Import ovpn://, .ovpn, skirk:, goose://, flow://, DNS tunnels (masterdns://, cottendns://, soar://, dnstt://, noizdns://, vaydns://, slipstream://), or a subscription.", style = MaterialTheme.typography.bodyLarge, color = OpenBoxColors.TextSecondary)
             Spacer(Modifier.height(22.dp))
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
-                placeholder = { Text("Profile text (ovpn:// or .ovpn)", color = OpenBoxColors.TextMuted) },
+                placeholder = { Text("ovpn://, skirk:, goose://, flow://, soar://, dnstt://…", color = OpenBoxColors.TextMuted) },
                 modifier = Modifier.fillMaxWidth().height(116.dp),
                 shape = RoundedCornerShape(10.dp),
                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = OpenBoxColors.Connected, unfocusedBorderColor = OpenBoxColors.Hairline, focusedTextColor = OpenBoxColors.TextPrimary, unfocusedTextColor = OpenBoxColors.TextPrimary)
@@ -463,7 +622,7 @@ fun DesktopAddProfileScreen(
             Row(Modifier.fillMaxWidth().clickable { onPickFile() }.padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.FolderOpen, null, tint = OpenBoxColors.TextPrimary)
                 Spacer(Modifier.width(16.dp))
-                Text("Choose .ovpn file", style = MaterialTheme.typography.bodyLarge, color = OpenBoxColors.TextPrimary)
+                Text("Choose profile file (.ovpn / .skirk / .json)", style = MaterialTheme.typography.bodyLarge, color = OpenBoxColors.TextPrimary)
             }
             Row(Modifier.fillMaxWidth().clickable { onOpenSubs() }.padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.CloudSync, null, tint = OpenBoxColors.TextPrimary)
@@ -478,19 +637,34 @@ fun DesktopAddProfileScreen(
 fun DesktopSettingsScreen(
     settings: DesktopSettings,
     subCount: Int,
+    updateState: UpdateState,
     onBack: () -> Unit,
+    onThemeModeChange: (AppThemeMode) -> Unit,
     onOpenMode: () -> Unit,
+    onOpenEngineSettings: () -> Unit,
     onOpenRouting: () -> Unit,
     onOpenDns: () -> Unit,
     onOpenRules: () -> Unit,
     onOpenDataUsage: () -> Unit,
     onOpenSubs: () -> Unit,
     onOpenRuleSets: () -> Unit,
-    onOpenLogs: () -> Unit
+    onOpenLogs: () -> Unit,
+    onOpenUpdates: () -> Unit,
+    onOpenAccount: () -> Unit,
+    systemProfileCount: Int = 0
 ) {
+    var showThemeDialog by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(OpenBoxColors.Canvas)) {
         SubScreenHeader("Settings", onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            SectionLabel("Account")
+            NavRow(
+                "OpenBox Account",
+                if (settings.isLoggedIn) "Signed in as ${settings.authUsername} • $systemProfileCount OpenBox profile(s)" else "Optional sign in to unlock OpenBox profiles",
+                Icons.Outlined.Person,
+                onOpenAccount
+            )
+            Spacer(Modifier.height(6.dp)); CalmHairline(); Spacer(Modifier.height(6.dp))
             SectionLabel("Connection")
             val modeSummary = if (settings.connectionMode == DesktopConnectionMode.SYSTEM_PROXY) {
                 val lan = if (settings.allowLanProxy) " • LAN" else ""
@@ -499,22 +673,68 @@ fun DesktopSettingsScreen(
                 settings.connectionMode.label
             }
             NavRow("Connection mode", modeSummary, Icons.Outlined.Tune, onOpenMode)
+            NavRow("Engine settings & scanners", "Google, 7 DNS engines, presets, DNS & GFE scanners", Icons.Outlined.Dns, onOpenEngineSettings)
             NavRow("Routing mode", settings.routingMode.label, Icons.AutoMirrored.Outlined.AltRoute, onOpenRouting)
             NavRow("DNS & Privacy", listOfNotNull(if (settings.splitDns) "Split DNS" else "Single DNS", if (settings.blockAds) "Adblock" else null, if (settings.enableIpv6) "IPv6" else "IPv4 only").joinToString(" • "), Icons.Outlined.Dns, onOpenDns)
             NavRow("Custom rules", "Domains & CIDR overrides", Icons.AutoMirrored.Outlined.Rule, onOpenRules)
             Spacer(Modifier.height(6.dp)); CalmHairline(); Spacer(Modifier.height(6.dp))
             SectionLabel("Tools")
+            NavRow(
+                "Appearance",
+                when (settings.themeMode) {
+                    AppThemeMode.SYSTEM -> "System default"
+                    AppThemeMode.DARK -> "Dark"
+                    AppThemeMode.LIGHT -> "Light"
+                },
+                Icons.Outlined.Palette
+            ) { showThemeDialog = true }
             NavRow("Data usage", "Session, daily & per-profile traffic", Icons.Outlined.DataUsage, onOpenDataUsage)
             NavRow("Subscriptions", if (subCount == 0) "Manage https:// links" else "$subCount active", Icons.Outlined.CloudSync, onOpenSubs)
             NavRow("Rule sets", "Offline bundled .srs files", Icons.Outlined.Layers, onOpenRuleSets)
             NavRow("Connection logs", "Troubleshoot connection issues", Icons.AutoMirrored.Outlined.ReceiptLong, onOpenLogs)
+            val updateSubtitle = when (updateState) {
+                is UpdateState.Available -> "Update available: v${updateState.info.version}"
+                is UpdateState.Downloading -> "Downloading v${updateState.info.version}…"
+                is UpdateState.ReadyToInstall -> "Ready to install v${updateState.info.version}"
+                else -> "v$DESKTOP_APP_VERSION • Auto-check ${if (settings.autoUpdateEnabled) "on" else "off"}"
+            }
+            NavRow("Updates", updateSubtitle, Icons.Outlined.SystemUpdateAlt, onOpenUpdates)
             Spacer(Modifier.height(22.dp))
             Column(Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) {
-                Text("OpenBox Desktop 0.3.4 • sing-box 1.14.12", style = MaterialTheme.typography.bodySmall, color = OpenBoxColors.TextMuted)
+                Text("OpenBox Desktop $DESKTOP_APP_VERSION • sing-box 1.14.12", style = MaterialTheme.typography.bodySmall, color = OpenBoxColors.TextMuted)
                 Spacer(Modifier.height(4.dp))
                 Text("GNU GPLv3 open-source client", style = MaterialTheme.typography.bodyMedium, color = OpenBoxColors.TextSecondary)
             }
         }
+    }
+    if (showThemeDialog) {
+        AlertDialog(
+            onDismissRequest = { showThemeDialog = false },
+            containerColor = OpenBoxColors.SurfaceElevated,
+            title = { Text("Appearance", color = OpenBoxColors.TextPrimary) },
+            text = {
+                Column {
+                    AppThemeMode.entries.forEach { mode ->
+                        RadioOptionRow(
+                            mode.label,
+                            when (mode) {
+                                AppThemeMode.SYSTEM -> "Match Windows theme"
+                                AppThemeMode.DARK -> "Midnight Obsidian"
+                                AppThemeMode.LIGHT -> "Clean light theme"
+                            },
+                            settings.themeMode == mode,
+                            onClick = {
+                                onThemeModeChange(mode)
+                                showThemeDialog = false
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showThemeDialog = false }) { Text("Close", color = OpenBoxColors.TextSecondary) }
+            }
+        )
     }
 }
 

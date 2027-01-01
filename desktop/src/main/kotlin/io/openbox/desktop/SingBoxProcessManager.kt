@@ -4,13 +4,18 @@ import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import io.openbox.vpn.core.EngineType
 import io.openbox.vpn.core.OvpnUriCodec
+import io.openbox.vpn.core.SidecarProfileCodec
 import io.openbox.vpn.core.SingBoxConfigBuilder
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.ServerSocket
 import java.net.URL
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
@@ -30,7 +35,9 @@ class SingBoxProcessManager(
     private val configFile = File(DesktopStore.homeDir, "active_config.json")
 
     @Volatile private var process: Process? = null
+    @Volatile private var sidecarProcess: Process? = null
     @Volatile private var running = false
+    private val launchGen = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var currentProfileId = ""
     @Volatile private var currentProfileName = ""
     @Volatile private var connectedSinceMs = 0L
@@ -45,19 +52,26 @@ class SingBoxProcessManager(
     @Volatile private var activeProxyMode = false
     @Volatile private var activeProxyPort = 10808
 
-    fun locateBinary(): File? {
+    fun locateBinary(): File? = locateNamedBinary("sing-box")
+
+    fun locateSidecarBinary(engine: EngineType): File? =
+        engine.binaryBaseName?.let { locateNamedBinary(it) }
+
+    private fun locateNamedBinary(baseName: String): File? {
         val isWin = System.getProperty("os.name").lowercase().contains("win")
-        val exeName = if (isWin) "sing-box.exe" else "sing-box"
+        val exeName = if (isWin) "$baseName.exe" else baseName
         val userDir = File(System.getProperty("user.dir") ?: ".")
         val codeDir = runCatching {
             File(SingBoxProcessManager::class.java.protectionDomain.codeSource.location.toURI()).parentFile
         }.getOrNull()
         val resourcesDir = System.getProperty("compose.application.resources.dir")?.let { File(it) }
+        val appExeDir = System.getProperty("jpackage.app-path")?.takeIf { it.isNotBlank() }?.let { File(it).parentFile }
         val candidates = listOfNotNull(
+            appExeDir?.let { File(it, "bin/$exeName") },
+            codeDir?.parentFile?.let { File(it, "bin/$exeName") },
+            codeDir?.let { File(it, "bin/$exeName") },
             File(userDir, "bin/$exeName"),
             File(userDir, "desktop/bin/$exeName"),
-            codeDir?.let { File(it, "bin/$exeName") },
-            codeDir?.parentFile?.let { File(it, "bin/$exeName") },
             resourcesDir?.let { File(it, exeName) },
             resourcesDir?.let { File(it, "bin/$exeName") },
             File(DesktopStore.homeDir, exeName)
@@ -65,10 +79,20 @@ class SingBoxProcessManager(
         return candidates.firstOrNull { it.exists() && it.isFile }
     }
 
-    fun buildConfig(profile: DesktopProfile, settings: DesktopSettings): String {
+    private fun pickFreePort(): Int =
+        runCatching { ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort } }.getOrDefault(10901)
+
+    fun buildConfig(profile: DesktopProfile, settings: DesktopSettings, sidecarPort: Int = 0): String {
         val localRules = DesktopStore.ensureBundledRuleSets()
-        val cfg = OvpnUriCodec.decode(profile.ovpnUri)
-        val baseJson = SingBoxConfigBuilder.build(cfg, settings.toRoutingOptions(localRules))
+        val engine = SidecarProfileCodec.detectEngine(profile.ovpnUri)
+        val routingOpts = settings.toRoutingOptions(localRules)
+        val baseJson = if (engine == EngineType.OPENVPN) {
+            val cfg = OvpnUriCodec.decode(profile.ovpnUri)
+            SingBoxConfigBuilder.build(cfg, routingOpts)
+        } else {
+            val port = if (sidecarPort in 1..65535) sidecarPort else 10901
+            SingBoxConfigBuilder.buildForSocksUpstream(port, engine.supportsUdp, routingOpts)
+        }
         val root = JsonParser.parseString(baseJson).asJsonObject
 
         // Patch desktop inbound according to selected DesktopConnectionMode.
@@ -106,14 +130,49 @@ class SingBoxProcessManager(
         }
         root.add("experimental", experimental)
 
-        // Ensure OpenVPN server hostname resolves via OS DNS cleanly.
+        // Ensure sidecar binaries bypass TUN/proxy outbound AND use direct DNS to prevent routing loops!
         val route = root.getAsJsonObject("route")
+        if (engine != EngineType.OPENVPN) {
+            val sidecarProcs = com.google.gson.JsonArray().apply {
+                EngineType.entries.mapNotNull { it.binaryBaseName }.distinct().forEach { name ->
+                    add("$name.exe")
+                    add(name)
+                }
+            }
+            val rules = route.getAsJsonArray("rules")
+            val bypassRule = JsonObject().apply {
+                add("process_name", sidecarProcs.deepCopy())
+                addProperty("outbound", "direct")
+            }
+            // Insert at index 0 (BEFORE sniff & hijack-dns!) so raw DNS tunnel packets and
+            // Google-front traffic from sidecar binaries are NEVER hijacked or looped back into ovpn-out.
+            val rebuilt = com.google.gson.JsonArray()
+            rebuilt.add(bypassRule)
+            for (i in 0 until rules.size()) {
+                rebuilt.add(rules.get(i))
+            }
+            route.add("rules", rebuilt)
+
+            val dnsObj = root.getAsJsonObject("dns")
+            val dnsRules = dnsObj.getAsJsonArray("rules")
+            val dnsBypass = JsonObject().apply {
+                add("process_name", sidecarProcs.deepCopy())
+                addProperty("server", "dns-direct")
+            }
+            val rebuiltDns = com.google.gson.JsonArray()
+            rebuiltDns.add(dnsBypass)
+            for (i in 0 until dnsRules.size()) rebuiltDns.add(dnsRules.get(i))
+            dnsObj.add("rules", rebuiltDns)
+        }
+
+        // Ensure OpenVPN server hostname resolves via OS DNS cleanly.
         route.addProperty("default_domain_resolver", "dns-local")
         return gson.toJson(root)
     }
 
     fun start(profile: DesktopProfile, settings: DesktopSettings) {
         stop()
+        val myGen = launchGen.incrementAndGet()
         val bin = locateBinary()
         if (bin == null) {
             val msg = "sing-box binary not found. Place sing-box.exe in desktop/bin/ or ~/.openbox/."
@@ -134,17 +193,121 @@ class SingBoxProcessManager(
         connected = false
         activeProxyMode = settings.connectionMode == DesktopConnectionMode.SYSTEM_PROXY
         activeProxyPort = settings.proxyPort.coerceIn(1024, 65535)
+        running = true
+
+        // Immediately show Connecting state on UI thread; run all process/socket waits asynchronously.
+        onState(DesktopVpnState.Connecting(profile.name))
+
+        Thread({
+            startAsync(myGen, bin, profile, settings)
+        }, "openbox-starter").apply { isDaemon = true; start() }
+    }
+
+    private fun startAsync(myGen: Int, bin: File, profile: DesktopProfile, settings: DesktopSettings) {
+        fun stillActive(): Boolean = running && launchGen.get() == myGen
+
+        val engine = SidecarProfileCodec.detectEngine(profile.ovpnUri)
+        val isSidecar = engine != EngineType.OPENVPN
+        var sidecarPort = 0
+        if (isSidecar) {
+            val sidecarBin = locateSidecarBinary(engine)
+            if (sidecarBin == null) {
+                val msg = "${engine.label} binary not found in desktop/bin/ or ~/.openbox/."
+                onLog("ERROR: $msg")
+                if (stillActive()) stop(msg)
+                return
+            }
+            sidecarPort = pickFreePort()
+            val workDir = File(DesktopStore.homeDir, "sidecar/${engine.id}")
+            if (engine == EngineType.FLOW_DRIVER) {
+                val parsedFlow = runCatching { SidecarProfileCodec.parseEnvelope(profile.ovpnUri) }.getOrNull()
+                val existingToken = File(workDir, "flow_credentials.json.token")
+                if (parsedFlow != null && parsedFlow.tokenJson.isBlank() && !existingToken.exists()) {
+                    val msg = "FlowDriver OAuth token missing. Re-sync your subscription to pull token_json."
+                    onLog("ERROR: $msg")
+                    if (stillActive()) stop(msg)
+                    return
+                }
+            }
+            val spec = try {
+                SidecarProfileCodec.prepareLaunchSpec(
+                    profile.ovpnUri,
+                    workDir,
+                    sidecarPort,
+                    engineSettings = settings.engineSettings
+                )
+            } catch (t: Throwable) {
+                val msg = "${engine.label} config error: ${t.message}"
+                onLog("ERROR: $msg")
+                if (stillActive()) stop(msg)
+                return
+            }
+            onLog("Starting ${engine.label} sidecar on 127.0.0.1:$sidecarPort…")
+            val spb = ProcessBuilder(listOf(sidecarBin.absolutePath) + spec.args)
+                .directory(workDir)
+                .redirectErrorStream(true)
+            spec.env.forEach { (k, v) -> spb.environment()[k] = v }
+            val sproc = try {
+                spb.start()
+            } catch (t: Throwable) {
+                onLog("ERROR launching ${engine.label}: ${t.message}")
+                if (stillActive()) stop(t.message ?: "Failed to launch ${engine.label}")
+                return
+            }
+            if (!stillActive()) {
+                runCatching { sproc.destroyForcibly() }
+                return
+            }
+            sidecarProcess = sproc
+            val readyLatch = CountDownLatch(1)
+            Thread({
+                sproc.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line ->
+                        if (line.isNotBlank()) onLog("[${engine.shortBadge}] $line")
+                        if (line.contains(spec.readyMarker, ignoreCase = true)) {
+                            readyLatch.countDown()
+                        }
+                    }
+                }
+                readyLatch.countDown()
+                if (stillActive()) {
+                    val exit = runCatching { sproc.waitFor() }.getOrDefault(-1)
+                    stop("${engine.label} exited (code $exit)")
+                }
+            }, "openbox-sidecar-reader").apply { isDaemon = true; start() }
+
+            // Poll the real loopback SOCKS5 port (up to 45s for MasterDNS/CottonDNS MTU discovery).
+            val waitMs = if (engine == EngineType.MASTER_DNS || engine == EngineType.COTTEN_DNS) 45_000L else 25_000L
+            val deadline = System.currentTimeMillis() + waitMs
+            var portUp = false
+            while (stillActive() && sproc.isAlive && System.currentTimeMillis() < deadline) {
+                portUp = runCatching {
+                    java.net.Socket().use { it.connect(InetSocketAddress("127.0.0.1", sidecarPort), 150) }
+                    true
+                }.getOrDefault(false)
+                if (portUp) break
+                Thread.sleep(150L)
+            }
+            if (!stillActive()) return
+            if (!portUp || !sproc.isAlive) {
+                val msg = "${engine.label} did not open local SOCKS5 port $sidecarPort within ${waitMs / 1000}s (check resolver/network or Logs)."
+                onLog("ERROR: $msg")
+                stop(msg)
+                return
+            }
+            onLog("${engine.label} ready on 127.0.0.1:$sidecarPort")
+        }
 
         val json = try {
-            buildConfig(profile, settings)
+            buildConfig(profile, settings, sidecarPort)
         } catch (t: Throwable) {
             onLog("ERROR building config: ${t.message}")
-            onState(DesktopVpnState.Error(t.message ?: "Invalid profile"))
+            if (stillActive()) stop(t.message ?: "Invalid profile")
             return
         }
 
+        if (!stillActive()) return
         configFile.writeText(json, Charsets.UTF_8)
-        onState(DesktopVpnState.Connecting(profile.name))
         onLog("Starting sing-box (${settings.connectionMode.label}) for ${profile.name}…")
 
         val pb = ProcessBuilder(bin.absolutePath, "run", "-c", configFile.absolutePath)
@@ -153,11 +316,29 @@ class SingBoxProcessManager(
             pb.start()
         } catch (t: Throwable) {
             onLog("ERROR launching sing-box: ${t.message}")
-            onState(DesktopVpnState.Error(t.message ?: "Failed to launch sing-box"))
+            if (stillActive()) stop(t.message ?: "Failed to launch sing-box")
+            return
+        }
+        if (!stillActive()) {
+            runCatching { proc.destroyForcibly() }
             return
         }
         process = proc
-        running = true
+
+        if (isSidecar) {
+            // Sidecar profiles do not emit OpenVPN's "tunnel established" line; mark connected once sing-box starts.
+            Thread({
+                Thread.sleep(450L)
+                if (stillActive() && !connected && proc.isAlive) {
+                    connected = true
+                    connectedSinceMs = System.currentTimeMillis()
+                    if (activeProxyMode) WindowsSystemProxy.enable(activeProxyPort, onLog)
+                    onState(DesktopVpnState.Connected(currentProfileId, currentProfileName, connectedSinceMs))
+                    onTraffic(LiveTrafficState(endpointAddr = "${engine.label} • 127.0.0.1:$sidecarPort"))
+                    startExitIpProbe(settings.proxyPort)
+                }
+            }, "openbox-sidecar-ready").apply { isDaemon = true; start() }
+        }
 
         // Stream stdout/stderr
         Thread({
@@ -300,6 +481,7 @@ class SingBoxProcessManager(
     }
 
     fun stop(error: String? = null) {
+        launchGen.incrementAndGet()
         val wasRunning = running
         val hadProxy = activeProxyMode
         val lastPort = activeProxyPort
@@ -315,6 +497,12 @@ class SingBoxProcessManager(
         if (p != null) {
             p.destroy()
             if (!p.waitFor(2, TimeUnit.SECONDS)) p.destroyForcibly()
+        }
+        val sp = sidecarProcess
+        sidecarProcess = null
+        if (sp != null) {
+            sp.destroy()
+            if (!sp.waitFor(2, TimeUnit.SECONDS)) sp.destroyForcibly()
         }
         // Always restore Windows system proxy cleanly after stopping sing-box (even on error/crash).
         if (hadProxy || wasRunning) {

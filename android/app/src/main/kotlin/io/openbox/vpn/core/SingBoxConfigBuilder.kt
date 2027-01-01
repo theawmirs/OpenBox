@@ -82,6 +82,44 @@ object SingBoxConfigBuilder {
 
     fun build(cfg: OvpnConfig, opts: RoutingOptions = RoutingOptions()): String {
         require(cfg.remotes.isNotEmpty()) { "OpenVPN config has no remote endpoint" }
+        return buildInternal(
+            opts = opts,
+            supportsUdp = true,
+            endpoints = listOf(buildOpenVpnEndpoint(cfg)),
+            outbounds = listOf(mapOf("type" to "direct", "tag" to "direct"))
+        )
+    }
+
+    fun buildForSocksUpstream(
+        socksPort: Int,
+        supportsUdp: Boolean,
+        opts: RoutingOptions = RoutingOptions()
+    ): String {
+        require(socksPort in 1..65535) { "Invalid local SOCKS5 port: $socksPort" }
+        val socksOut = linkedMapOf<String, Any>(
+            "type" to "socks",
+            "tag" to "ovpn-out",
+            "server" to "127.0.0.1",
+            "server_port" to socksPort,
+            "version" to "5"
+        )
+        if (!supportsUdp) {
+            socksOut["network"] = "tcp"
+        }
+        return buildInternal(
+            opts = opts,
+            supportsUdp = supportsUdp,
+            endpoints = emptyList(),
+            outbounds = listOf(socksOut, mapOf("type" to "direct", "tag" to "direct"))
+        )
+    }
+
+    private fun buildInternal(
+        opts: RoutingOptions,
+        supportsUdp: Boolean,
+        endpoints: List<Map<String, Any>>,
+        outbounds: List<Map<String, Any>>
+    ): String {
 
         val tunAddresses = if (opts.enableIpv6) {
             listOf("172.18.0.1/30", "fdfe:dcba:9876::1/126")
@@ -114,6 +152,10 @@ object SingBoxConfigBuilder {
             mapOf("protocol" to "dns", "action" to "hijack-dns")
         )
         val dnsRules = mutableListOf<Map<String, Any>>()
+
+        if (!supportsUdp) {
+            routeRules.add(mapOf("network" to listOf("udp"), "port" to listOf(443), "action" to "reject"))
+        }
 
         if (opts.blockAds) {
             ruleSets.add(buildRuleSet("geosite-ads", opts.geoSiteAdsUrl, opts.localRuleSetPaths))
@@ -154,7 +196,8 @@ object SingBoxConfigBuilder {
 
         val dnsServers = listOf(
             linkedMapOf<String, Any>(
-                "type" to "udp",
+                // Use TCP DNS over TCP-only sidecar tunnels (GooseRelayVPN / FlowDriver).
+                "type" to if (supportsUdp) "udp" else "tcp",
                 "tag" to "dns-remote",
                 "server" to opts.remoteDns.ifBlank { "1.1.1.1" },
                 "detour" to "ovpn-out"
@@ -228,11 +271,13 @@ object SingBoxConfigBuilder {
         val root = linkedMapOf<String, Any>(
             "log" to logConfig,
             "dns" to dnsConfig,
-            "inbounds" to inbounds,
-            "endpoints" to listOf(buildOpenVpnEndpoint(cfg)),
-            "outbounds" to listOf(mapOf("type" to "direct", "tag" to "direct")),
-            "route" to routeSection
+            "inbounds" to inbounds
         )
+        if (endpoints.isNotEmpty()) {
+            root["endpoints"] = endpoints
+        }
+        root["outbounds"] = outbounds
+        root["route"] = routeSection
         return gson.toJson(root)
     }
 

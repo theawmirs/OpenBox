@@ -54,6 +54,7 @@ import io.openbox.vpn.BuildConfig
 import io.openbox.vpn.R
 import io.openbox.vpn.core.ByteFormat
 import io.openbox.vpn.core.ConnectionMode
+import io.openbox.vpn.core.SidecarProfileCodec
 import io.openbox.vpn.core.SplitTunnelMode
 import io.openbox.vpn.data.AppSettings
 import io.openbox.vpn.data.LiveTrafficState
@@ -150,7 +151,8 @@ fun HomeScreen(
         is VpnConnectionState.Connecting -> if (isProxyMode) {
             "Starting local proxy via ${vpnState.profileName}…"
         } else {
-            "Establishing OpenVPN tunnel to ${vpnState.profileName}…"
+            val engLabel = activeProfile?.let { SidecarProfileCodec.detectEngine(it.ovpnUri).label } ?: "VPN"
+            "Establishing $engLabel tunnel to ${vpnState.profileName}…"
         }
         is VpnConnectionState.Connected -> {
             val elapsed = ((nowMs - vpnState.sinceMs) / 1000L).coerceAtLeast(0L)

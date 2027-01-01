@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "io.openbox.desktop"
-version = "0.3.4"
+version = "0.5.0"
 
 kotlin {
     jvmToolchain(17)
@@ -39,7 +39,7 @@ compose.desktop {
             targetFormats(TargetFormat.Exe, TargetFormat.Msi, TargetFormat.Deb, TargetFormat.Dmg)
             modules("jdk.unsupported")
             packageName = "OpenBox"
-            packageVersion = "0.3.4"
+            packageVersion = "0.5.0"
             description = "Lightweight open-source OpenVPN client powered by sing-box"
             vendor = "OpenBox"
             windows {
@@ -50,6 +50,21 @@ compose.desktop {
             macOS {
                 dmgPackageVersion = "1.0.0"
                 packageVersion = "1.0.0"
+            }
+        }
+    }
+}
+
+// Always copy sidecar & sing-box binaries into a real bin/ directory after createDistributable.
+tasks.matching { it.name == "createDistributable" }.configureEach {
+    doLast {
+        val srcBin = project.file("bin")
+        val dstBin = layout.buildDirectory.dir("compose/binaries/main/app/OpenBox/bin").get().asFile
+        if (dstBin.exists() && !dstBin.isDirectory) dstBin.delete()
+        dstBin.mkdirs()
+        if (srcBin.isDirectory) {
+            srcBin.listFiles { f -> f.isFile && (f.name.endsWith(".exe") || !f.name.contains('.')) }?.forEach { f ->
+                f.copyTo(dstBin.resolve(f.name), overwrite = true)
             }
         }
     }

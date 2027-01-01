@@ -3,6 +3,7 @@ package io.openbox.vpn.data
 import com.google.gson.Gson
 import io.openbox.vpn.core.OvpnParser
 import io.openbox.vpn.core.OvpnUriCodec
+import io.openbox.vpn.core.SidecarProfileCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -66,8 +67,26 @@ object SubscriptionFetcher {
         if (body.startsWith("{")) {
             val dto = gson.fromJson(body, SubscriptionJsonDto::class.java)
             val parsed = dto.profiles.mapNotNull { entry ->
+                val rawUri = entry.uri?.trim()
+                if (!rawUri.isNullOrBlank() && SidecarProfileCodec.isSidecarInput(rawUri)) {
+                    val sc = runCatching { SidecarProfileCodec.parse(rawUri, entry.name.orEmpty().ifBlank { "Imported" }) }.getOrNull()
+                        ?: return@mapNotNull null
+                    val finalName = entry.name?.takeIf { it.isNotBlank() } ?: sc.name
+                    val finalGroup = entry.group?.takeIf { it.isNotBlank() } ?: sc.group.ifBlank { dto.name ?: sub.name }
+                    val finalUri = SidecarProfileCodec.updateMeta(sc.canonicalUri, finalName, finalGroup)
+                    return@mapNotNull OpenBoxProfile(
+                        id = UUID.randomUUID().toString(),
+                        name = finalName,
+                        group = finalGroup,
+                        server = sc.server,
+                        port = sc.port,
+                        proto = sc.proto,
+                        ovpnUri = finalUri,
+                        subscriptionId = sub.id
+                    )
+                }
                 val cfg = when {
-                    !entry.uri.isNullOrBlank() -> OvpnUriCodec.decode(entry.uri)
+                    !rawUri.isNullOrBlank() -> OvpnUriCodec.decode(rawUri)
                     !entry.ovpn.isNullOrBlank() -> OvpnParser.parse(entry.ovpn)
                     else -> return@mapNotNull null
                 }
@@ -90,7 +109,10 @@ object SubscriptionFetcher {
             return FetchedSubscription(dto.name, parsed)
         }
 
-        val text = if (body.contains("ovpn://", ignoreCase = true)) {
+        val text = if (
+            body.contains("ovpn://", ignoreCase = true) ||
+            SidecarProfileCodec.ALL_PREFIXES.any { body.contains(it, ignoreCase = true) }
+        ) {
             body
         } else {
             val compact = body.replace(Regex("""\s+"""), "")
@@ -101,21 +123,35 @@ object SubscriptionFetcher {
 
         val profiles = text.lines()
             .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("#") && OvpnUriCodec.isOvpnUri(it) }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && (OvpnUriCodec.isOvpnUri(it) || SidecarProfileCodec.isSidecarInput(it)) }
             .map { uri ->
-                val cfg = OvpnUriCodec.decode(uri)
-                if (cfg.group.isBlank()) cfg.group = sub.name
-                val first = cfg.remotes.firstOrNull()
-                OpenBoxProfile(
-                    id = UUID.randomUUID().toString(),
-                    name = cfg.name.ifBlank { cfg.primaryRemote() },
-                    group = cfg.group,
-                    server = first?.host ?: "",
-                    port = first?.port ?: 1194,
-                    proto = first?.proto ?: cfg.proto,
-                    ovpnUri = OvpnUriCodec.encode(cfg),
-                    subscriptionId = sub.id
-                )
+                if (SidecarProfileCodec.isSidecarInput(uri)) {
+                    val sc = SidecarProfileCodec.parse(uri, sub.name)
+                    OpenBoxProfile(
+                        id = UUID.randomUUID().toString(),
+                        name = sc.name,
+                        group = sc.group.ifBlank { sub.name },
+                        server = sc.server,
+                        port = sc.port,
+                        proto = sc.proto,
+                        ovpnUri = sc.canonicalUri,
+                        subscriptionId = sub.id
+                    )
+                } else {
+                    val cfg = OvpnUriCodec.decode(uri)
+                    if (cfg.group.isBlank()) cfg.group = sub.name
+                    val first = cfg.remotes.firstOrNull()
+                    OpenBoxProfile(
+                        id = UUID.randomUUID().toString(),
+                        name = cfg.name.ifBlank { cfg.primaryRemote() },
+                        group = cfg.group,
+                        server = first?.host ?: "",
+                        port = first?.port ?: 1194,
+                        proto = first?.proto ?: cfg.proto,
+                        ovpnUri = OvpnUriCodec.encode(cfg),
+                        subscriptionId = sub.id
+                    )
+                }
             }
         return FetchedSubscription(null, profiles)
     }
