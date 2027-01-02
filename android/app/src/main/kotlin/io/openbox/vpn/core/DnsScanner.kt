@@ -12,20 +12,29 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.URL
 import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.random.Random
 
 enum class DnsScanMode(val id: String, val label: String) {
     FAST("fast", "Fast"),
+    BLACKOUT("blackout", "Blackout (Tunnel-Only)"),
     FULL("full", "Full Tunnel"),
     PRISM("prism", "Prism Verify")
 }
 
-enum class DnsScanTransport(val id: String, val label: String) {
-    UDP("udp", "UDP"),
-    TCP("tcp", "TCP")
+enum class DnsScanTransport(val id: String, val label: String, val defaultPort: Int) {
+    UDP("udp", "UDP:53", 53),
+    TCP("tcp", "TCP:53", 53),
+    DOT("dot", "DoT:853", 853),
+    DOH("doh", "DoH:443", 443)
 }
 
 enum class DnsListSource(val id: String, val label: String) {
@@ -40,15 +49,18 @@ data class DnsScanConfig(
     val port: Int = 53,
     val testDomain: String = "v.whiteit.me",
     val timeoutMs: Int = 1500,
+    val retries: Int = 1,
     val concurrency: Int = 8,
     val shuffle: Boolean = true,
     val expandNeighbors: Boolean = false,
-    val prismPrefilter: Boolean = true,
+    val neighborRadius: Int = 2,
+    val minResponseBytes: Int = 0,
+    val prismPrefilter: Boolean = false,
     val prismPrefilterTimeoutMs: Int = 800,
-    val prismTimeoutMs: Int = 1800,
+    val prismTimeoutMs: Int = 2000,
     val prismProbeCount: Int = 5,
-    val prismPassThreshold: Int = 4,
-    val prismMinResponseBytes: Int = 64
+    val prismPassThreshold: Int = 3,
+    val prismMinResponseBytes: Int = 48
 )
 
 data class DnsScanResult(
@@ -65,6 +77,7 @@ data class DnsScanResult(
     val rpsLimit: Double = 0.0,
     val prismPassed: Int = 0,
     val prismTotal: Int = 0,
+    val responseBytes: Int = 0,
     val score: Int = 0,
     val note: String = ""
 ) {
@@ -86,6 +99,17 @@ data class DnsScanResult(
 object DnsScanner {
     private val rng = SecureRandom()
     private const val BASE32 = "abcdefghijklmnopqrstuvwxyz234567"
+
+    // Raw-IP DoT/DoH discovery probes arbitrary IP addresses without domain hostnames.
+    // Strictly scoped to DnsScanner probe sockets — never used for app auth/API traffic.
+    private val probeSslContext: SSLContext by lazy {
+        val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) = Unit
+            override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) = Unit
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        })
+        SSLContext.getInstance("TLS").apply { init(null, trustAll, SecureRandom()) }
+    }
 
     val RR_TYPES: Map<String, Int> = linkedMapOf(
         "A" to 1,
@@ -181,7 +205,7 @@ object DnsScanner {
         return if (shuffle) list.shuffled() else list
     }
 
-    fun parseResolverList(raw: String, maxExpandPerCidr: Int = 64): List<String> {
+    fun parseResolverList(raw: String, maxExpandPerCidr: Int = 256): List<String> {
         val out = LinkedHashSet<String>()
         raw.lines().forEach { line ->
             val clean = line.substringBefore('#').trim()
@@ -225,7 +249,8 @@ object DnsScanner {
         config: DnsScanConfig,
         onProgress: (checked: Int, total: Int, result: DnsScanResult) -> Unit
     ): List<DnsScanResult> = withContext(Dispatchers.IO) {
-        val prepared = if (config.expandNeighbors) expandNeighbors(ips.take(128)) else ips
+        val radius = config.neighborRadius.coerceIn(1, 16)
+        val prepared = if (config.expandNeighbors) expandNeighbors(ips.take(128), radius) else ips
         val list = if (config.shuffle) prepared.shuffled() else prepared
         val total = list.size
         val results = mutableListOf<DnsScanResult>()
@@ -252,20 +277,77 @@ object DnsScanner {
         val domain = cfg.testDomain.trim().trim('.').ifBlank { "example.com" }
         val port = cfg.port.coerceIn(1, 65535)
         val timeout = cfg.timeoutMs.coerceIn(300, 8000)
+        val retries = cfg.retries.coerceIn(0, 3)
+
+        if (cfg.mode == DnsScanMode.BLACKOUT) {
+            // Blackout-resilient mode: skip google.com completely (often poisoned/dropped).
+            // Directly probe the actual tunnel domain with retries so viable resolvers aren't falsely rejected.
+            val q1 = "${dotifyBase32(randomBase32(20))}.$domain"
+            val rTxt = sendQueryWithRetry(ip, port, q1, 16, 1232, cfg.transport, timeout, retries)
+            val rNull = if (rTxt == null) {
+                val q2 = "${dotifyBase32(randomBase32(16))}.$domain"
+                sendQueryWithRetry(ip, port, q2, 10, 1232, cfg.transport, timeout, retries)
+            } else null
+            val first = rTxt ?: rNull
+                ?: return@withContext DnsScanResult(ip, port, -1, false, note = "No tunnel reply")
+
+            val qLong = "${dotifyBase32(randomBase32(44))}.$domain"
+            val rLong = sendQueryWithRetry(ip, port, qLong, 16, 1232, cfg.transport, timeout, retries)
+            val longOk = rLong != null && (rLong.rcode == 0 || rLong.rcode == 3)
+            val nxResp = sendQueryWithRetry(ip, port, "ob-nx-${randomBase32(12)}.invalid", 1, 512, cfg.transport, timeout, 0)
+            val nxOk = nxResp != null && nxResp.rcode == 3 && nxResp.ancount == 0
+            val types = buildList {
+                if (rTxt != null && (rTxt.rcode == 0 || rTxt.rcode == 3)) add("TXT")
+                if (rNull != null && (rNull.rcode == 0 || rNull.rcode == 3)) add("NULL")
+            }
+            val maxBytes = listOfNotNull(rTxt?.bytes?.size, rNull?.bytes?.size, rLong?.bytes?.size).maxOrNull() ?: first.bytes.size
+            val meetsBytes = cfg.minResponseBytes <= 0 || maxBytes >= cfg.minResponseBytes
+            var score = 45
+            if (types.isNotEmpty()) score += 20
+            if (longOk) score += 20
+            if (first.hasOpt) score += 10
+            if (nxOk) score += 5
+            if (!meetsBytes) score = min(score, 40)
+            score = (score - (first.rttMs / 90)).coerceIn(20, 100)
+            val notes = buildList {
+                addAll(types)
+                if (longOk) add("TUNNEL-OK")
+                add("${maxBytes}B")
+                if (!meetsBytes) add("LOW-BYTES")
+                if (first.hasOpt) add("EDNS")
+                if (nxOk) add("NX-OK") else add("NX-UNK")
+            }.joinToString(" • ")
+            return@withContext DnsScanResult(
+                ip = ip,
+                port = port,
+                rttMs = first.rttMs,
+                reachable = true,
+                nxdomainOk = nxOk,
+                ednsMaxPayload = if (first.hasOpt) 1232 else 0,
+                supportedTypes = types,
+                randomSubdomainOk = true,
+                tunnelRealismOk = longOk,
+                responseBytes = maxBytes,
+                score = score,
+                note = notes
+            )
+        }
 
         if (cfg.mode == DnsScanMode.PRISM) {
             if (cfg.prismPrefilter) {
-                val pre = sendQuery(ip, port, "example.com", 1, 512, cfg.transport, cfg.prismPrefilterTimeoutMs.coerceIn(250, 5000))
+                val pre = sendQueryWithRetry(ip, port, domain, 1, 512, cfg.transport, cfg.prismPrefilterTimeoutMs.coerceIn(250, 5000), 0)
                 if (pre == null) return@withContext DnsScanResult(ip, port, -1, false, note = "Prefilter timeout")
             }
             var passed = 0
             var rttSum = 0
+            var maxBytes = 0
             var nxOk = false
             val probes = cfg.prismProbeCount.coerceIn(1, 15)
             val pTimeout = cfg.prismTimeoutMs.coerceIn(300, 8000)
             for (i in 0 until probes) {
                 val qname = "${dotifyBase32(randomBase32(28))}.$domain"
-                val resp = sendQuery(ip, port, qname, 16, 1232, cfg.transport, pTimeout)
+                val resp = sendQueryWithRetry(ip, port, qname, 16, 1232, cfg.transport, pTimeout, retries)
+                if (resp != null && resp.bytes.size > maxBytes) maxBytes = resp.bytes.size
                 if (resp != null && resp.bytes.size >= cfg.prismMinResponseBytes.coerceAtLeast(12)) {
                     passed++
                     rttSum += resp.rttMs
@@ -288,18 +370,19 @@ object DnsScanner {
                 nxdomainOk = nxOk,
                 prismPassed = passed,
                 prismTotal = probes,
+                responseBytes = maxBytes,
                 score = score,
-                note = "Prism $passed/$probes"
+                note = "Prism $passed/$probes • ${maxBytes}B"
             )
         }
 
-        // Basic reachability + RTT probe
-        val base = sendQuery(ip, port, "www.google.com", 1, 512, cfg.transport, timeout)
+        // Basic reachability + RTT probe (probe testDomain instead of blocked google.com)
+        val base = sendQueryWithRetry(ip, port, domain, 1, 512, cfg.transport, timeout, retries)
             ?: return@withContext DnsScanResult(ip, port, -1, false, note = "No DNS reply")
 
         // NXDOMAIN hijacking test
         val nxName = "ob-nx-${randomBase32(14)}.invalid"
-        val nxResp = sendQuery(ip, port, nxName, 1, 512, cfg.transport, timeout)
+        val nxResp = sendQueryWithRetry(ip, port, nxName, 1, 512, cfg.transport, timeout, 0)
         val nxOk = nxResp != null && nxResp.rcode == 3 && nxResp.ancount == 0
 
         if (cfg.mode == DnsScanMode.FAST) {
@@ -322,21 +405,23 @@ object DnsScanner {
         // FULL TUNNEL mode: record types, random subdomain, realism, EDNS max payload, QNAME length & RPS
         val supportedTypes = mutableListOf<String>()
         for ((name, code) in RR_TYPES) {
-            val r = sendQuery(ip, port, domain, code, 1232, cfg.transport, timeout)
+            val r = sendQueryWithRetry(ip, port, domain, code, 1232, cfg.transport, timeout, retries)
             if (r != null && (r.rcode == 0 || r.rcode == 3)) supportedTypes.add(name)
         }
 
         val randSub = "${randomBase32(12)}.$domain"
-        val randResp = sendQuery(ip, port, randSub, 16, 1232, cfg.transport, timeout)
+        val randResp = sendQueryWithRetry(ip, port, randSub, 16, 1232, cfg.transport, timeout, retries)
         val randOk = randResp != null && (randResp.rcode == 0 || randResp.rcode == 3)
 
         val tunnelName = "${dotifyBase32(randomBase32(48))}.$domain"
-        val realResp = sendQuery(ip, port, tunnelName, 16, 1232, cfg.transport, timeout)
+        val realResp = sendQueryWithRetry(ip, port, tunnelName, 16, 1232, cfg.transport, timeout, retries)
         val realismOk = realResp != null && (realResp.rcode == 0 || realResp.rcode == 3)
 
-        val ednsMax = probeEdnsMax(ip, port, domain, cfg.transport, timeout)
-        val maxQname = probeMaxQnameLen(ip, port, domain, cfg.transport, timeout)
+        val ednsMax = probeEdnsMax(ip, port, domain, cfg.transport, timeout, retries)
+        val maxQname = probeMaxQnameLen(ip, port, domain, cfg.transport, timeout, retries)
         val rps = probeRpsLimit(ip, port, domain, maxQname.coerceAtLeast(60), cfg.transport, timeout)
+        val maxRespBytes = listOfNotNull(base.bytes.size, randResp?.bytes?.size, realResp?.bytes?.size).maxOrNull() ?: base.bytes.size
+        val meetsBytes = cfg.minResponseBytes <= 0 || maxRespBytes >= cfg.minResponseBytes
 
         var score = 20
         if (nxOk) score += 15
@@ -347,12 +432,15 @@ object DnsScanner {
         if (maxQname >= 140) score += 10 else if (maxQname >= 95) score += 5
         if (base.rttMs in 1..150) score += 5
         score = (score - (base.rttMs / 80)).coerceIn(0, 100)
+        if (!meetsBytes) score = min(score, 40)
 
         val notes = buildList {
             if ("TXT" in supportedTypes) add("TXT")
             if ("NULL" in supportedTypes) add("NULL")
             if (!nxOk) add("NX-HIJACK")
             if (realismOk) add("TUNNEL-OK")
+            add("${maxRespBytes}B")
+            if (!meetsBytes) add("LOW-BYTES")
             if (ednsMax > 0) add("EDNS:$ednsMax")
             if (maxQname > 0) add("QNAME:$maxQname")
             add(if (rps == 0.0) "RPS:UNLIM" else "RPS:${rps.toInt()}")
@@ -370,28 +458,47 @@ object DnsScanner {
             tunnelRealismOk = realismOk,
             maxQnameLen = maxQname,
             rpsLimit = rps,
+            responseBytes = maxRespBytes,
             score = score,
             note = notes
         )
     }
 
-    private fun probeEdnsMax(ip: String, port: Int, domain: String, tr: DnsScanTransport, timeout: Int): Int {
+    private fun probeEdnsMax(ip: String, port: Int, domain: String, tr: DnsScanTransport, timeout: Int, retries: Int): Int {
         var best = 0
         for (size in listOf(512, 768, 1024, 1232, 1400)) {
-            val r = sendQuery(ip, port, domain, 16, size, tr, timeout)
+            val r = sendQueryWithRetry(ip, port, domain, 16, size, tr, timeout, retries)
             if (r != null && r.hasOpt) best = size else break
         }
         return best
     }
 
-    private fun probeMaxQnameLen(ip: String, port: Int, domain: String, tr: DnsScanTransport, timeout: Int): Int {
+    private fun probeMaxQnameLen(ip: String, port: Int, domain: String, tr: DnsScanTransport, timeout: Int, retries: Int): Int {
         var best = 0
         for (target in listOf(60, 80, 101, 128, 160, 195, 230)) {
             val q = makePaddedDomain(domain, target)
-            val r = sendQuery(ip, port, q, 16, 1232, tr, timeout)
+            val r = sendQueryWithRetry(ip, port, q, 16, 1232, tr, timeout, retries)
             if (r != null && (r.rcode == 0 || r.rcode == 3)) best = q.length else break
         }
         return best
+    }
+
+    private fun sendQueryWithRetry(
+        ip: String,
+        port: Int,
+        domain: String,
+        qtype: Int,
+        ednsUdpSize: Int,
+        transport: DnsScanTransport,
+        timeoutMs: Int,
+        retries: Int
+    ): DnsResp? {
+        val attempts = retries.coerceIn(0, 3) + 1
+        repeat(attempts) {
+            val resp = sendQuery(ip, port, domain, qtype, ednsUdpSize, transport, timeoutMs)
+            if (resp != null) return resp
+        }
+        return null
     }
 
     private fun probeRpsLimit(ip: String, port: Int, domain: String, targetLen: Int, tr: DnsScanTransport, timeout: Int): Double {
@@ -425,8 +532,8 @@ object DnsScanner {
         val query = buildDnsQuery(id, domain, qtype, ednsUdpSize)
         val start = System.nanoTime()
         val respBytes = try {
-            if (transport == DnsScanTransport.TCP) {
-                Socket().use { s ->
+            when (transport) {
+                DnsScanTransport.TCP -> Socket().use { s ->
                     s.soTimeout = timeoutMs
                     s.connect(InetSocketAddress(ip, port), timeoutMs)
                     val out = DataOutputStream(s.outputStream)
@@ -438,8 +545,48 @@ object DnsScanner {
                     if (len < 12 || len > 8192) return null
                     ByteArray(len).also { inp.readFully(it) }
                 }
-            } else {
-                DatagramSocket().use { s ->
+                DnsScanTransport.DOT -> {
+                    val factory = probeSslContext.socketFactory
+                    Socket().use { plain ->
+                        plain.soTimeout = timeoutMs
+                        plain.connect(InetSocketAddress(ip, port), timeoutMs)
+                        (factory.createSocket(plain, ip, port, true) as javax.net.ssl.SSLSocket).use { tls ->
+                            tls.soTimeout = timeoutMs
+                            tls.startHandshake()
+                            val out = DataOutputStream(tls.outputStream)
+                            out.writeShort(query.size)
+                            out.write(query)
+                            out.flush()
+                            val inp = DataInputStream(tls.inputStream)
+                            val len = inp.readUnsignedShort()
+                            if (len < 12 || len > 8192) return null
+                            ByteArray(len).also { inp.readFully(it) }
+                        }
+                    }
+                }
+                DnsScanTransport.DOH -> {
+                    val hostPart = if (ip.contains(':')) "[$ip]" else ip
+                    val conn = (URL("https://$hostPart:$port/dns-query").openConnection() as HttpsURLConnection).apply {
+                        sslSocketFactory = probeSslContext.socketFactory
+                        setHostnameVerifier { _, _ -> true }
+                        connectTimeout = timeoutMs
+                        readTimeout = timeoutMs
+                        requestMethod = "POST"
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/dns-message")
+                        setRequestProperty("Accept", "application/dns-message")
+                    }
+                    try {
+                        conn.outputStream.use { it.write(query) }
+                        if (conn.responseCode !in 200..299) return null
+                        val body = conn.inputStream.use { it.readBytes() }
+                        if (body.size < 12 || body.size > 8192) return null
+                        body
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+                DnsScanTransport.UDP -> DatagramSocket().use { s ->
                     s.soTimeout = timeoutMs
                     val addr = InetSocketAddress(ip, port)
                     s.send(DatagramPacket(query, query.size, addr))

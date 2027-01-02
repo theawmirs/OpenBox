@@ -20,12 +20,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -78,6 +82,8 @@ fun DesktopEngineSettingsScreen(
     var scanChecked by remember { mutableIntStateOf(0) }
     var scanTotal by remember { mutableIntStateOf(0) }
     var scanResults by remember { mutableStateOf<List<FrontScanResult>>(emptyList()) }
+    var selectedGfeIps by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val clipboard = LocalClipboardManager.current
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = OpenBoxColors.Connected,
@@ -310,10 +316,29 @@ fun DesktopEngineSettingsScreen(
                         if (scanning && scanTotal > 0) {
                             LinearProgressIndicator(progress = { (scanChecked.toFloat() / scanTotal.toFloat()).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = OpenBoxColors.Connected, trackColor = OpenBoxColors.SurfaceElevated)
                         }
+                        if (scanResults.isNotEmpty()) {
+                            val allGfe = scanResults.map { it.ip }
+                            val chosenGfe = allGfe.filter { it in selectedGfeIps }.ifEmpty { allGfe }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                TextButton(onClick = { selectedGfeIps = allGfe.toSet() }) { Text("Select All (${allGfe.size})", color = OpenBoxColors.Connected) }
+                                TextButton(onClick = { selectedGfeIps = emptySet() }) { Text("Clear", color = OpenBoxColors.TextSecondary) }
+                                TextButton(onClick = {
+                                    clipboard.setText(AnnotatedString(chosenGfe.joinToString("\n")))
+                                    onMessage("Copied ${chosenGfe.size} Google IP(s)")
+                                }) {
+                                    Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(14.dp), tint = OpenBoxColors.TextPrimary)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Copy IPs", color = OpenBoxColors.TextPrimary)
+                                }
+                            }
+                        }
                         scanResults.forEach { res ->
+                            val isGfeSel = res.ip in selectedGfeIps
                             val c = OpenBoxColors.latencyColor(res.rttMs)
                             Column(
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(OpenBoxColors.Surface).padding(12.dp),
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (isGfeSel) OpenBoxColors.ConnectedTint else OpenBoxColors.Surface)
+                                    .clickable { selectedGfeIps = if (isGfeSel) selectedGfeIps - res.ip else selectedGfeIps + res.ip }
+                                    .padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

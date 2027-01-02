@@ -324,6 +324,9 @@ data class DnsttSettings(
     val resolver: String = "1.1.1.1:53",
     val utls: String = DEFAULT_UTLS
 ) {
+    fun parsedResolvers(): List<String> =
+        resolver.split(',', '\n', ';').map { it.trim() }.filter { it.isNotEmpty() }
+
     companion object {
         const val DEFAULT_UTLS = "4*random,3*Firefox_120,1*Firefox_105,3*Chrome_120,1*Chrome_102,1*iOS_14,1*iOS_13"
         val TRANSPORTS = listOf("udp", "dot", "doh")
@@ -338,7 +341,10 @@ data class NoizDnsSettings(
     val stealth: Boolean = false,
     val maxPayload: Int = 100,
     val deviceManufacturer: String = ""
-)
+) {
+    fun parsedResolvers(): List<String> =
+        resolver.split(',', '\n', ';').map { it.trim() }.filter { it.isNotEmpty() }
+}
 
 val NOIZDNS_PRESETS = listOf(
     EnginePreset("standard", "Standard Noiz", "Base36 + CDN prefixes • maxPayload 100", NoizDnsSettings(enableNoiz = true, stealth = false, maxPayload = 100)),
@@ -370,6 +376,9 @@ data class VayDnsSettings(
     val kcpWindowSize: Int = 0,
     val queueOverflow: String = "drop"
 ) {
+    fun parsedResolvers(): List<String> =
+        resolver.split(',', '\n', ';').map { it.trim() }.filter { it.isNotEmpty() }
+
     companion object {
         val RECORD_TYPES = listOf("txt", "null", "cname", "a", "aaaa", "mx", "ns", "srv", "caa")
         val OVERFLOW_MODES = listOf("drop", "block")

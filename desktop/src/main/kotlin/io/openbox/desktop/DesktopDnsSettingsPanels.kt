@@ -17,8 +17,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -59,7 +62,12 @@ import io.openbox.vpn.core.MASTERDNS_PRESETS
 import io.openbox.vpn.core.MasterDnsSettings
 import io.openbox.vpn.core.NOIZDNS_PRESETS
 import io.openbox.vpn.core.NoizDnsSettings
+import io.openbox.vpn.core.ResolverCache
 import io.openbox.vpn.core.SLIPSTREAM_PRESETS
+import java.awt.FileDialog
+import java.awt.Frame
+import java.io.File
+import java.nio.charset.StandardCharsets
 import io.openbox.vpn.core.SOAR_PRESETS
 import io.openbox.vpn.core.SlipstreamSettings
 import io.openbox.vpn.core.SoarSettings
@@ -288,7 +296,7 @@ fun DesktopDnsttPanel(initial: DnsttSettings, onSave: (DnsttSettings) -> Unit) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             DnsttSettings.TRANSPORTS.forEach { tr -> FilterChip(d.transport == tr, { d = d.copy(transport = tr) }, label = { Text(tr.uppercase()) }, colors = dDnsChipColors()) }
         }
-        OutlinedTextField(d.resolver, { d = d.copy(resolver = it) }, label = { Text("Resolver (ip:port or DoH URL)") }, singleLine = true, colors = colors, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(d.resolver, { d = d.copy(resolver = it) }, label = { Text("Resolvers (one per line — auto-rotate)") }, minLines = 2, maxLines = 4, colors = colors, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(d.utls, { d = d.copy(utls = it) }, label = { Text("uTLS fingerprint distribution (or 'none')") }, minLines = 2, maxLines = 3, colors = colors, modifier = Modifier.fillMaxWidth())
         DSaveBar("Save DNSTT") { onSave(d) }
     }
@@ -311,7 +319,7 @@ fun DesktopNoizDnsPanel(initial: NoizDnsSettings, onSave: (NoizDnsSettings) -> U
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             DnsttSettings.TRANSPORTS.forEach { tr -> FilterChip(n.transport == tr, { n = n.copy(transport = tr) }, label = { Text(tr.uppercase()) }, colors = dDnsChipColors()) }
         }
-        OutlinedTextField(n.resolver, { n = n.copy(resolver = it) }, label = { Text("Resolver (ip:port or DoH URL)") }, singleLine = true, colors = colors, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(n.resolver, { n = n.copy(resolver = it) }, label = { Text("Resolvers (one per line — auto-rotate)") }, minLines = 2, maxLines = 4, colors = colors, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(n.utls, { n = n.copy(utls = it) }, label = { Text("uTLS fingerprint distribution") }, minLines = 2, maxLines = 3, colors = colors, modifier = Modifier.fillMaxWidth())
         DDnsToggleRow("Enable NoizDNS encoding (-noiz)", n.enableNoiz) { n = n.copy(enableNoiz = it) }
         DDnsToggleRow("Stealth mode (-stealth)", n.stealth) { n = n.copy(stealth = it) }
@@ -338,7 +346,7 @@ fun DesktopVayDnsPanel(initial: VayDnsSettings, onSave: (VayDnsSettings) -> Unit
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             DnsttSettings.TRANSPORTS.forEach { tr -> FilterChip(v.transport == tr, { v = v.copy(transport = tr) }, label = { Text(tr.uppercase()) }, colors = dDnsChipColors()) }
         }
-        OutlinedTextField(v.resolver, { v = v.copy(resolver = it) }, label = { Text("Resolver (ip:port or DoH URL)") }, singleLine = true, colors = colors, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(v.resolver, { v = v.copy(resolver = it) }, label = { Text("Resolvers (one per line — auto-rotate)") }, minLines = 2, maxLines = 4, colors = colors, modifier = Modifier.fillMaxWidth())
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             VayDnsSettings.RECORD_TYPES.forEach { rt -> FilterChip(v.recordType == rt, { v = v.copy(recordType = rt) }, label = { Text(rt.uppercase()) }, colors = dDnsChipColors()) }
         }
@@ -424,21 +432,29 @@ fun DesktopDnsScannerPanel(
     var sampleCount by remember { mutableIntStateOf(64) }
     var customListText by remember { mutableStateOf("") }
 
-    var mode by remember { mutableStateOf(DnsScanMode.FULL) }
+    var mode by remember { mutableStateOf(DnsScanMode.BLACKOUT) }
     var transport by remember { mutableStateOf(DnsScanTransport.UDP) }
     var port by remember { mutableIntStateOf(53) }
     var testDomain by remember { mutableStateOf("v.whiteit.me") }
-    var timeoutMs by remember { mutableIntStateOf(1500) }
-    var concurrency by remember { mutableIntStateOf(8) }
+    var timeoutMs by remember { mutableIntStateOf(1800) }
+    var retries by remember { mutableIntStateOf(1) }
+    var concurrency by remember { mutableIntStateOf(10) }
     var shuffle by remember { mutableStateOf(true) }
     var expandNeighbors by remember { mutableStateOf(false) }
+    var minRespBytes by remember { mutableIntStateOf(0) }
+    var appendMode by remember { mutableStateOf(true) }
+    var networkLabel by remember { mutableStateOf("Default") }
 
-    var prismPrefilter by remember { mutableStateOf(true) }
+    val cacheFile = remember { File(DesktopStore.homeDir, "resolver_cache.json") }
+    var cacheLabels by remember { mutableStateOf(ResolverCache.labels(cacheFile)) }
+    var cachedCount by remember(networkLabel, cacheLabels) { mutableIntStateOf(ResolverCache.loadNetwork(cacheFile, networkLabel).size) }
+
+    var prismPrefilter by remember { mutableStateOf(false) }
     var prismPrefilterMs by remember { mutableIntStateOf(800) }
-    var prismTimeoutMs by remember { mutableIntStateOf(1800) }
+    var prismTimeoutMs by remember { mutableIntStateOf(2000) }
     var prismProbes by remember { mutableIntStateOf(5) }
-    var prismThreshold by remember { mutableIntStateOf(4) }
-    var prismMinBytes by remember { mutableIntStateOf(64) }
+    var prismThreshold by remember { mutableIntStateOf(3) }
+    var prismMinBytes by remember { mutableIntStateOf(48) }
 
     var checked by remember { mutableIntStateOf(0) }
     var total by remember { mutableIntStateOf(0) }
@@ -446,26 +462,73 @@ fun DesktopDnsScannerPanel(
     var selectedIps by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showOnlyPassed by remember { mutableStateOf(true) }
 
+    val clipboard = LocalClipboardManager.current
     val colors = dDnsFieldColors()
-    val displayed = remember(results, showOnlyPassed) { if (showOnlyPassed) results.filter { it.passed } else results }
+    val displayed = remember(results, showOnlyPassed, minRespBytes) {
+        results.filter { r -> (!showOnlyPassed || r.passed) && (minRespBytes <= 0 || r.responseBytes >= minRespBytes) }
+    }
 
-    fun applySelectedToAll(ips: List<String>) {
+    fun mergeList(existing: String, incoming: List<String>, format: (String) -> String): String {
+        val next = incoming.map(format)
+        if (!appendMode || existing.isBlank()) return next.joinToString("\n")
+        val old = existing.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        return (next + old).distinct().joinToString("\n")
+    }
+
+    fun applySelected(ips: List<String>, target: String) {
         if (ips.isEmpty()) return
-        val lines = ips.joinToString("\n")
-        val withPorts = ips.joinToString("\n") { "$it:$port" }
-        val first = "${ips.first()}:$port"
-        onApplyResolvers(
-            currentSettings.copy(
-                masterDns = currentSettings.masterDns.copy(resolversText = lines),
-                cottenDns = currentSettings.cottenDns.copy(resolversText = lines),
-                soar = currentSettings.soar.copy(resolversText = withPorts),
-                dnstt = currentSettings.dnstt.copy(resolver = first),
-                noizDns = currentSettings.noizDns.copy(resolver = first),
-                vayDns = currentSettings.vayDns.copy(resolver = first),
-                slipstream = currentSettings.slipstream.copy(resolversText = withPorts)
-            ),
-            "Applied ${ips.size} resolver(s) to all 7 DNS engines"
-        )
+        val fmtHostPort: (String) -> String = { ip ->
+            when (transport) {
+                DnsScanTransport.DOH -> "https://$ip:$port/dns-query"
+                else -> "$ip:$port"
+            }
+        }
+        val updated = when (target) {
+            "master" -> currentSettings.copy(masterDns = currentSettings.masterDns.copy(resolversText = mergeList(currentSettings.masterDns.resolversText, ips) { it }))
+            "cotton" -> currentSettings.copy(cottenDns = currentSettings.cottenDns.copy(resolversText = mergeList(currentSettings.cottenDns.resolversText, ips) { it }))
+            "soar" -> currentSettings.copy(soar = currentSettings.soar.copy(resolversText = mergeList(currentSettings.soar.resolversText, ips) { "$it:$port" }))
+            "slip" -> currentSettings.copy(slipstream = currentSettings.slipstream.copy(resolversText = mergeList(currentSettings.slipstream.resolversText, ips) { "$it:$port" }))
+            "dnstt" -> currentSettings.copy(dnstt = currentSettings.dnstt.copy(resolver = mergeList(currentSettings.dnstt.resolver, ips, fmtHostPort)))
+            "noiz" -> currentSettings.copy(noizDns = currentSettings.noizDns.copy(resolver = mergeList(currentSettings.noizDns.resolver, ips, fmtHostPort)))
+            "vay" -> currentSettings.copy(vayDns = currentSettings.vayDns.copy(resolver = mergeList(currentSettings.vayDns.resolver, ips, fmtHostPort)))
+            else -> currentSettings.copy(
+                masterDns = currentSettings.masterDns.copy(resolversText = mergeList(currentSettings.masterDns.resolversText, ips) { it }),
+                cottenDns = currentSettings.cottenDns.copy(resolversText = mergeList(currentSettings.cottenDns.resolversText, ips) { it }),
+                soar = currentSettings.soar.copy(resolversText = mergeList(currentSettings.soar.resolversText, ips) { "$it:$port" }),
+                dnstt = currentSettings.dnstt.copy(resolver = mergeList(currentSettings.dnstt.resolver, ips, fmtHostPort)),
+                noizDns = currentSettings.noizDns.copy(resolver = mergeList(currentSettings.noizDns.resolver, ips, fmtHostPort)),
+                vayDns = currentSettings.vayDns.copy(resolver = mergeList(currentSettings.vayDns.resolver, ips, fmtHostPort)),
+                slipstream = currentSettings.slipstream.copy(resolversText = mergeList(currentSettings.slipstream.resolversText, ips) { "$it:$port" })
+            )
+        }
+        val verb = if (appendMode) "Merged" else "Applied"
+        val dest = if (target == "all") "ALL 7 DNS engines" else target.uppercase()
+        onApplyResolvers(updated, "$verb ${ips.size} resolver(s) to $dest")
+    }
+
+    fun startScanWith(candidates: List<String>, expand: Boolean = expandNeighbors, radius: Int = 2) {
+        if (candidates.isEmpty()) { onMessage("No candidate IPs to scan"); return }
+        results = emptyList(); selectedIps = emptySet(); checked = 0; total = candidates.size; scanning = true
+        val cfg = DnsScanConfig(mode, transport, port, testDomain, timeoutMs, retries, concurrency, shuffle, expand, radius, minRespBytes, prismPrefilter, prismPrefilterMs, prismTimeoutMs, prismProbes, prismThreshold, prismMinBytes)
+        scanJob = scope.launch {
+            try {
+                val finalList = DnsScanner.scanList(candidates, cfg) { c, t, r ->
+                    checked = c; total = t
+                    if (r.reachable) results = (results + r).sortedWith(compareByDescending<DnsScanResult> { it.score }.thenBy { it.rttMs })
+                }
+                results = finalList
+                val passedList = finalList.filter { it.passed }
+                selectedIps = passedList.map { it.ip }.toSet()
+                if (passedList.isNotEmpty()) {
+                    val saved = ResolverCache.saveNetwork(cacheFile, networkLabel, passedList, transport, merge = true)
+                    cacheLabels = ResolverCache.labels(cacheFile)
+                    cachedCount = saved
+                    onMessage("Found ${passedList.size}/${finalList.size} passed • saved to '$networkLabel' ($saved total)")
+                } else {
+                    onMessage("DNS scan finished: 0/${finalList.size} passed")
+                }
+            } finally { scanning = false }
+        }
     }
 
     Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -502,10 +565,69 @@ fun DesktopDnsScannerPanel(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DDnsIntField("Timeout ms", timeoutMs, { timeoutMs = it }, colors, Modifier.weight(1f))
+            DDnsIntField("Retries (0-3)", retries, { retries = it.coerceIn(0, 3) }, colors, Modifier.weight(0.9f))
             DDnsIntField("Concurrency", concurrency, { concurrency = it }, colors, Modifier.weight(1f))
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            DnsScanTransport.entries.forEach { tr -> FilterChip(transport == tr, { transport = tr }, label = { Text(tr.label) }, colors = dDnsChipColors()) }
+            DnsScanTransport.entries.forEach { tr ->
+                FilterChip(transport == tr, { transport = tr; port = tr.defaultPort }, label = { Text(tr.label) }, colors = dDnsChipColors())
+            }
+        }
+        Text("Min DNS response bytes (filters empty NOERROR)", style = MaterialTheme.typography.labelSmall, color = OpenBoxColors.TextMuted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(0, 48, 64, 100, 150).forEach { b ->
+                FilterChip(minRespBytes == b, { minRespBytes = b }, label = { Text(if (b == 0) "Any" else "≥${b}B") }, colors = dDnsChipColors())
+            }
+        }
+        SectionLabel("Saved cache by network / operator")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            cacheLabels.forEach { lbl ->
+                FilterChip(networkLabel == lbl, { networkLabel = lbl }, label = { Text(lbl) }, colors = dDnsChipColors())
+            }
+        }
+        OutlinedTextField(networkLabel, { networkLabel = it }, label = { Text("Network label (auto-saves clean IPs)") }, singleLine = true, colors = colors, modifier = Modifier.fillMaxWidth())
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TextButton(onClick = {
+                val cached = ResolverCache.loadNetwork(cacheFile, networkLabel)
+                results = cached
+                selectedIps = cached.filter { it.passed }.map { it.ip }.toSet()
+                onMessage("Loaded ${cached.size} cached resolver(s) from '$networkLabel'")
+            }) { Text("Load saved ($cachedCount)", color = OpenBoxColors.Connected) }
+            TextButton(onClick = {
+                val cachedIps = ResolverCache.loadNetwork(cacheFile, networkLabel).map { it.ip }
+                if (cachedIps.isEmpty()) onMessage("No saved IPs for '$networkLabel'")
+                else startScanWith(cachedIps, expand = false)
+            }) { Text("Re-verify saved", color = OpenBoxColors.TextPrimary) }
+            TextButton(onClick = {
+                runCatching {
+                    val dlg = FileDialog(null as Frame?, "Import resolver list (.txt)", FileDialog.LOAD).apply { file = "*.txt"; isVisible = true }
+                    val dir = dlg.directory ?: return@runCatching
+                    val fn = dlg.file ?: return@runCatching
+                    val parsed = ResolverCache.parseImportTxt(File(dir, fn).readText(StandardCharsets.UTF_8))
+                    if (parsed.isEmpty()) onMessage("No valid IPs or CIDRs in file")
+                    else { listSource = DnsListSource.CUSTOM; customListText = parsed.joinToString("\n"); onMessage("Imported ${parsed.size} resolver(s)") }
+                }.onFailure { onMessage("Import failed: ${it.message}") }
+            }) { Text("Import .txt", color = OpenBoxColors.TextPrimary) }
+            TextButton(onClick = {
+                val ipsToExport = displayed.map { it.ip }.filter { it in selectedIps }.ifEmpty { displayed.map { it.ip } }
+                if (ipsToExport.isEmpty()) { onMessage("Nothing to export"); return@TextButton }
+                runCatching {
+                    val dlg = FileDialog(null as Frame?, "Export resolvers (.txt)", FileDialog.SAVE).apply { file = "openbox-resolvers-$networkLabel.txt"; isVisible = true }
+                    val dir = dlg.directory ?: return@runCatching
+                    val fn = dlg.file ?: return@runCatching
+                    val txt = ResolverCache.exportTxt(ipsToExport, port, includePort = (port != 53), networkLabel = networkLabel)
+                    File(dir, fn).writeText(txt, StandardCharsets.UTF_8)
+                    onMessage("Exported ${ipsToExport.size} resolver(s)")
+                }.onFailure { onMessage("Export failed: ${it.message}") }
+            }) { Text("Export .txt", color = OpenBoxColors.TextPrimary) }
+            if (cachedCount > 0) {
+                TextButton(onClick = {
+                    ResolverCache.deleteNetwork(cacheFile, networkLabel)
+                    cacheLabels = ResolverCache.labels(cacheFile)
+                    cachedCount = 0
+                    onMessage("Cleared cache for '$networkLabel'")
+                }) { Text("Delete cache", color = OpenBoxColors.Error) }
+            }
         }
         DDnsToggleRow("Shuffle candidate order", shuffle) { shuffle = it }
         DDnsToggleRow("Expand /24 neighbor IPs (±2)", expandNeighbors) { expandNeighbors = it }
@@ -530,20 +652,7 @@ fun DesktopDnsScannerPanel(
                     DnsListSource.COUNTRY -> DnsScanner.generateFromCidrs(DnsScanner.COUNTRY_CIDRS[selectedCountry].orEmpty(), sampleCount, selectedOctets, shuffle)
                     DnsListSource.CUSTOM -> DnsScanner.parseResolverList(customListText)
                 }
-                if (candidates.isEmpty()) { onMessage("No candidate IPs to scan"); return@Button }
-                results = emptyList(); selectedIps = emptySet(); checked = 0; total = candidates.size; scanning = true
-                val cfg = DnsScanConfig(mode, transport, port, testDomain, timeoutMs, concurrency, shuffle, expandNeighbors, prismPrefilter, prismPrefilterMs, prismTimeoutMs, prismProbes, prismThreshold, prismMinBytes)
-                scanJob = scope.launch {
-                    try {
-                        val finalList = DnsScanner.scanList(candidates, cfg) { c, t, r ->
-                            checked = c; total = t
-                            if (r.reachable) results = (results + r).sortedWith(compareByDescending<DnsScanResult> { it.score }.thenBy { it.rttMs })
-                        }
-                        results = finalList
-                        selectedIps = finalList.filter { it.passed }.take(5).map { it.ip }.toSet()
-                        onMessage("DNS scan finished: ${finalList.count { it.passed }}/${finalList.size} passed")
-                    } finally { scanning = false }
-                }
+                startScanWith(candidates)
             },
             colors = ButtonDefaults.buttonColors(if (scanning) OpenBoxColors.Error else OpenBoxColors.Connected, OpenBoxColors.Canvas),
             modifier = Modifier.fillMaxWidth()
@@ -556,20 +665,53 @@ fun DesktopDnsScannerPanel(
             LinearProgressIndicator(progress = { (checked.toFloat() / total.toFloat()).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = OpenBoxColors.Connected, trackColor = OpenBoxColors.SurfaceElevated)
         }
         if (results.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                FilterChip(showOnlyPassed, { showOnlyPassed = !showOnlyPassed }, label = { Text("Passed only (${results.count { it.passed }})") }, colors = dDnsChipColors())
-                TextButton(onClick = {
-                    val top = displayed.filter { it.passed }.take(8).map { it.ip }.toSet()
-                    selectedIps = if (selectedIps == top) emptySet() else top
-                }) { Text(if (selectedIps.isEmpty()) "Select top" else "Clear", color = OpenBoxColors.Connected) }
+            val allVisibleIps = displayed.map { it.ip }
+            val chosen = allVisibleIps.filter { it in selectedIps }.ifEmpty { selectedIps.toList() }
+            val copyTarget = chosen.ifEmpty { allVisibleIps }
+
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FilterChip(showOnlyPassed, { showOnlyPassed = !showOnlyPassed }, label = { Text("Passed (${results.count { it.passed }})") }, colors = dDnsChipColors())
+                FilterChip(appendMode, { appendMode = !appendMode }, label = { Text(if (appendMode) "Append mode" else "Replace mode") }, colors = dDnsChipColors())
             }
-            if (selectedIps.isNotEmpty()) {
-                val chosen = displayed.map { it.ip }.filter { it in selectedIps }.ifEmpty { selectedIps.toList() }
-                Button(onClick = { applySelectedToAll(chosen) }, colors = ButtonDefaults.buttonColors(OpenBoxColors.Connected, OpenBoxColors.Canvas), modifier = Modifier.fillMaxWidth()) {
-                    Text("Apply ${chosen.size} selected to ALL 7 DNS engines")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                TextButton(onClick = { selectedIps = allVisibleIps.toSet() }) { Text("Select All (${allVisibleIps.size})", color = OpenBoxColors.Connected) }
+                TextButton(onClick = { selectedIps = displayed.filter { it.passed }.take(10).map { it.ip }.toSet() }) { Text("Top 10", color = OpenBoxColors.TextPrimary) }
+                TextButton(onClick = { selectedIps = emptySet() }) { Text("Clear", color = OpenBoxColors.TextSecondary) }
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(copyTarget.joinToString("\n")))
+                    onMessage("Copied ${copyTarget.size} IP(s)")
+                }) {
+                    Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(14.dp), tint = OpenBoxColors.TextPrimary)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Copy IPs", color = OpenBoxColors.TextPrimary)
+                }
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(copyTarget.joinToString("\n") { "$it:$port" }))
+                    onMessage("Copied ${copyTarget.size} IP:port")
+                }) { Text("Copy :$port", color = OpenBoxColors.TextPrimary) }
+                if (!scanning && copyTarget.isNotEmpty()) {
+                    TextButton(onClick = {
+                        val seeds = copyTarget.take(25)
+                        startScanWith(seeds, expand = true, radius = 5)
+                        onMessage("Scanning ±5 neighbors around ${seeds.size} IP(s)…")
+                    }) { Text("Scan ±5", color = OpenBoxColors.Connected) }
                 }
             }
-            displayed.take(60).forEach { r ->
+            if (chosen.isNotEmpty()) {
+                Button(onClick = { applySelected(chosen, "all") }, colors = ButtonDefaults.buttonColors(OpenBoxColors.Connected, OpenBoxColors.Canvas), modifier = Modifier.fillMaxWidth()) {
+                    Text("${if (appendMode) "Append" else "Apply"} ${chosen.size} selected to ALL 7 DNS engines")
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton({ applySelected(chosen, "master") }) { Text("→ Master") }
+                    TextButton({ applySelected(chosen, "cotton") }) { Text("→ Cotton") }
+                    TextButton({ applySelected(chosen, "soar") }) { Text("→ Soar") }
+                    TextButton({ applySelected(chosen, "slip") }) { Text("→ Slip") }
+                    TextButton({ applySelected(chosen, "dnstt") }) { Text("→ DNSTT") }
+                    TextButton({ applySelected(chosen, "noiz") }) { Text("→ Noiz") }
+                    TextButton({ applySelected(chosen, "vay") }) { Text("→ Vay") }
+                }
+            }
+            displayed.take(300).forEach { r ->
                 val isSel = r.ip in selectedIps
                 val badgeColor = if (r.passed) OpenBoxColors.Connected else if (r.reachable) androidx.compose.ui.graphics.Color(0xFFF59E0B) else OpenBoxColors.Error
                 Column(

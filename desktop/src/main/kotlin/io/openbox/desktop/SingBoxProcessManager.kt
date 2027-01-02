@@ -242,60 +242,95 @@ class SingBoxProcessManager(
                 if (stillActive()) stop(msg)
                 return
             }
-            onLog("Starting ${engine.label} sidecar on 127.0.0.1:$sidecarPort…")
-            val spb = ProcessBuilder(listOf(sidecarBin.absolutePath) + spec.args)
-                .directory(workDir)
-                .redirectErrorStream(true)
-            spec.env.forEach { (k, v) -> spb.environment()[k] = v }
-            val sproc = try {
-                spb.start()
-            } catch (t: Throwable) {
-                onLog("ERROR launching ${engine.label}: ${t.message}")
-                if (stillActive()) stop(t.message ?: "Failed to launch ${engine.label}")
-                return
-            }
-            if (!stillActive()) {
-                runCatching { sproc.destroyForcibly() }
-                return
-            }
-            sidecarProcess = sproc
-            val readyLatch = CountDownLatch(1)
-            Thread({
-                sproc.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { line ->
-                        if (line.isNotBlank()) onLog("[${engine.shortBadge}] $line")
-                        if (line.contains(spec.readyMarker, ignoreCase = true)) {
-                            readyLatch.countDown()
+            val pool = if (spec.resolverArgIndex >= 0 && spec.resolverPool.size > 1) spec.resolverPool else listOf("")
+            var portUp = false
+            var sproc: Process? = null
+            var activeResLabel = ""
+            for ((idx, candidateRes) in pool.withIndex()) {
+                if (!stillActive()) return
+                val attemptArgs = spec.args.toMutableList()
+                if (candidateRes.isNotEmpty() && spec.resolverArgIndex in attemptArgs.indices) {
+                    attemptArgs[spec.resolverArgIndex] = candidateRes
+                    activeResLabel = candidateRes
+                    if (pool.size > 1) {
+                        onLog("Starting ${engine.label} (${idx + 1}/${pool.size}) with resolver $candidateRes…")
+                    } else {
+                        onLog("Starting ${engine.label} sidecar on 127.0.0.1:$sidecarPort…")
+                    }
+                } else {
+                    onLog("Starting ${engine.label} sidecar on 127.0.0.1:$sidecarPort…")
+                }
+
+                val spb = ProcessBuilder(listOf(sidecarBin.absolutePath) + attemptArgs)
+                    .directory(workDir)
+                    .redirectErrorStream(true)
+                spec.env.forEach { (k, v) -> spb.environment()[k] = v }
+                val started = try {
+                    spb.start()
+                } catch (t: Throwable) {
+                    onLog("ERROR launching ${engine.label}: ${t.message}")
+                    if (stillActive()) stop(t.message ?: "Failed to launch ${engine.label}")
+                    return
+                }
+                if (!stillActive()) {
+                    runCatching { started.destroyForcibly() }
+                    return
+                }
+                sproc = started
+                sidecarProcess = started
+                val readyLatch = CountDownLatch(1)
+                Thread({
+                    started.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { line ->
+                            if (line.isNotBlank()) onLog("[${engine.shortBadge}] $line")
+                            if (line.contains(spec.readyMarker, ignoreCase = true)) {
+                                readyLatch.countDown()
+                            }
                         }
                     }
-                }
-                readyLatch.countDown()
-                if (stillActive()) {
-                    val exit = runCatching { sproc.waitFor() }.getOrDefault(-1)
-                    stop("${engine.label} exited (code $exit)")
-                }
-            }, "openbox-sidecar-reader").apply { isDaemon = true; start() }
+                    readyLatch.countDown()
+                    if (stillActive() && sidecarProcess === started) {
+                        val exit = runCatching { started.waitFor() }.getOrDefault(-1)
+                        // Only stop session if we are already connected; during startup loop, let auto-rotate try next resolver.
+                        if (connected) {
+                            stop("${engine.label} exited (code $exit)")
+                        }
+                    }
+                }, "openbox-sidecar-reader").apply { isDaemon = true; start() }
 
-            // Poll the real loopback SOCKS5 port (up to 45s for MasterDNS/CottonDNS MTU discovery).
-            val waitMs = if (engine == EngineType.MASTER_DNS || engine == EngineType.COTTEN_DNS) 45_000L else 25_000L
-            val deadline = System.currentTimeMillis() + waitMs
-            var portUp = false
-            while (stillActive() && sproc.isAlive && System.currentTimeMillis() < deadline) {
-                portUp = runCatching {
-                    java.net.Socket().use { it.connect(InetSocketAddress("127.0.0.1", sidecarPort), 150) }
-                    true
-                }.getOrDefault(false)
-                if (portUp) break
-                Thread.sleep(150L)
+                val waitMs = when {
+                    pool.size > 1 -> 12_000L
+                    engine == EngineType.MASTER_DNS || engine == EngineType.COTTEN_DNS -> 45_000L
+                    else -> 25_000L
+                }
+                val deadline = System.currentTimeMillis() + waitMs
+                portUp = false
+                while (stillActive() && started.isAlive && System.currentTimeMillis() < deadline) {
+                    portUp = runCatching {
+                        java.net.Socket().use { it.connect(InetSocketAddress("127.0.0.1", sidecarPort), 150) }
+                        true
+                    }.getOrDefault(false)
+                    if (portUp) break
+                    Thread.sleep(150L)
+                }
+                if (!stillActive()) return
+                if (portUp && started.isAlive) break
+
+                // Rotate to next resolver if available
+                runCatching { started.destroyForcibly() }
+                if (idx < pool.lastIndex) {
+                    onLog("Resolver $activeResLabel failed — auto-rotating to next (${idx + 2}/${pool.size})…")
+                }
             }
-            if (!stillActive()) return
-            if (!portUp || !sproc.isAlive) {
-                val msg = "${engine.label} did not open local SOCKS5 port $sidecarPort within ${waitMs / 1000}s (check resolver/network or Logs)."
+            if (!portUp || sproc == null || !sproc.isAlive) {
+                val triedMsg = if (pool.size > 1) " after trying ${pool.size} resolvers" else ""
+                val msg = "${engine.label} did not open local SOCKS5 port $sidecarPort$triedMsg (check resolver/network or Logs)."
                 onLog("ERROR: $msg")
                 stop(msg)
                 return
             }
-            onLog("${engine.label} ready on 127.0.0.1:$sidecarPort")
+            val suffix = if (activeResLabel.isNotEmpty()) " via $activeResLabel" else ""
+            onLog("${engine.label} ready on 127.0.0.1:$sidecarPort$suffix")
         }
 
         val json = try {

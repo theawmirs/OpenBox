@@ -106,62 +106,91 @@ class OpenBoxVpnService : VpnService() {
             return false
         }
         val specJson = com.google.gson.JsonParser.parseString(specFile.readText(Charsets.UTF_8)).asJsonObject
-        val args = specJson.getAsJsonArray("args").map { it.asString }
+        val baseArgs = specJson.getAsJsonArray("args").map { it.asString }
         val readyMarker = specJson.get("readyMarker")?.asString.orEmpty()
         val envObj = specJson.getAsJsonObject("env")
+        val resolverArgIdx = specJson.get("resolverArgIndex")?.asInt ?: -1
+        val resolverPool = specJson.getAsJsonArray("resolverPool")?.map { it.asString }.orEmpty()
+        val pool = if (resolverArgIdx >= 0 && resolverPool.size > 1) resolverPool else listOf("")
         val workDir = File(filesDir, "sidecar/$engineId").apply { mkdirs() }
 
-        val pb = ProcessBuilder(listOf(bin.absolutePath) + args)
-            .directory(workDir)
-            .redirectErrorStream(true)
-        envObj?.entrySet()?.forEach { (k, v) -> pb.environment()[k] = v.asString }
+        var portOpen = false
+        var activeProc: Process? = null
+        var chosenLabel = ""
+        for ((idx, candidateRes) in pool.withIndex()) {
+            if (currentState == STATE_DISCONNECTED) return false
+            val args = baseArgs.toMutableList()
+            if (candidateRes.isNotEmpty() && resolverArgIdx in args.indices) {
+                args[resolverArgIdx] = candidateRes
+                chosenLabel = candidateRes
+                broadcastLog(if (pool.size > 1) "Starting $engineId (${idx + 1}/${pool.size}) via $candidateRes..." else "Starting $engineId sidecar on 127.0.0.1:$sidecarPort...")
+            } else {
+                broadcastLog("Starting $engineId sidecar on 127.0.0.1:$sidecarPort...")
+            }
 
-        broadcastLog("Starting $engineId sidecar on 127.0.0.1:$sidecarPort...")
-        val proc = try {
-            pb.start()
-        } catch (t: Throwable) {
-            broadcastLog("ERROR launching $engineId: ${t.message}")
-            return false
-        }
-        sidecarProcess = proc
-        val latch = java.util.concurrent.CountDownLatch(1)
-        Thread {
-            runCatching {
-                proc.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { line ->
-                        if (line.isNotBlank()) broadcastLog("[${engineId.uppercase()}] $line")
-                        if (readyMarker.isNotEmpty() && line.contains(readyMarker, ignoreCase = true)) {
-                            latch.countDown()
+            val pb = ProcessBuilder(listOf(bin.absolutePath) + args)
+                .directory(workDir)
+                .redirectErrorStream(true)
+            envObj?.entrySet()?.forEach { (k, v) -> pb.environment()[k] = v.asString }
+
+            val proc = try {
+                pb.start()
+            } catch (t: Throwable) {
+                broadcastLog("ERROR launching $engineId: ${t.message}")
+                return false
+            }
+            activeProc = proc
+            sidecarProcess = proc
+            val latch = java.util.concurrent.CountDownLatch(1)
+            Thread {
+                runCatching {
+                    proc.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { line ->
+                            if (line.isNotBlank()) broadcastLog("[${engineId.uppercase()}] $line")
+                            if (readyMarker.isNotEmpty() && line.contains(readyMarker, ignoreCase = true)) {
+                                latch.countDown()
+                            }
                         }
                     }
                 }
-            }
-            latch.countDown()
-            if (currentState != STATE_DISCONNECTED && sidecarProcess === proc) {
-                val code = runCatching { proc.waitFor() }.getOrDefault(-1)
-                Handler(Looper.getMainLooper()).post {
-                    if (currentState != STATE_DISCONNECTED && sidecarProcess === proc) {
-                        stopTunnel("$engineId exited (code $code)")
+                latch.countDown()
+                if (currentState == STATE_CONNECTED && sidecarProcess === proc) {
+                    val code = runCatching { proc.waitFor() }.getOrDefault(-1)
+                    Handler(Looper.getMainLooper()).post {
+                        if (currentState == STATE_CONNECTED && sidecarProcess === proc) {
+                            stopTunnel("$engineId exited (code $code)")
+                        }
                     }
                 }
-            }
-        }.start()
+            }.start()
 
-        val waitMs = if (engineId == "masterdns" || engineId == "cottendns") 45_000L else 25_000L
-        val deadline = System.currentTimeMillis() + waitMs
-        var portOpen = false
-        while (proc.isAlive && System.currentTimeMillis() < deadline) {
-            portOpen = runCatching {
-                java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", sidecarPort), 150) }
-                true
-            }.getOrDefault(false)
-            if (portOpen) break
-            Thread.sleep(150L)
+            val waitMs = when {
+                pool.size > 1 -> 12_000L
+                engineId == "masterdns" || engineId == "cottendns" -> 45_000L
+                else -> 25_000L
+            }
+            val deadline = System.currentTimeMillis() + waitMs
+            portOpen = false
+            while (currentState != STATE_DISCONNECTED && proc.isAlive && System.currentTimeMillis() < deadline) {
+                portOpen = runCatching {
+                    java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", sidecarPort), 150) }
+                    true
+                }.getOrDefault(false)
+                if (portOpen) break
+                Thread.sleep(150L)
+            }
+            if (portOpen && proc.isAlive) break
+            runCatching { proc.destroyForcibly() }
+            if (idx < pool.lastIndex) {
+                broadcastLog("Resolver $chosenLabel failed — auto-rotating (${idx + 2}/${pool.size})...")
+            }
         }
-        if (!portOpen || !proc.isAlive) {
-            broadcastLog("ERROR: $engineId did not open local SOCKS5 port $sidecarPort within ${waitMs / 1000}s.")
+        if (!portOpen || activeProc == null || !activeProc.isAlive) {
+            val tried = if (pool.size > 1) " after trying ${pool.size} resolvers" else ""
+            broadcastLog("ERROR: $engineId did not open local SOCKS5 port $sidecarPort$tried.")
             return false
         }
+        if (chosenLabel.isNotEmpty()) broadcastLog("$engineId ready via $chosenLabel")
         return true
     }
 

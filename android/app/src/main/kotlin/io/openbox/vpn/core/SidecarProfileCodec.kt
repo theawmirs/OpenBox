@@ -26,7 +26,9 @@ data class SidecarLaunchSpec(
     val engine: EngineType,
     val args: List<String>,
     val readyMarker: String,
-    val env: Map<String, String> = emptyMap()
+    val env: Map<String, String> = emptyMap(),
+    val resolverPool: List<String> = emptyList(),
+    val resolverArgIndex: Int = -1
 )
 
 /**
@@ -491,6 +493,12 @@ object SidecarProfileCodec {
         return SidecarLaunchSpec(EngineType.SOAR, args, "Soar SOCKS5 listening on", env)
     }
 
+    private fun formatResolverForTransport(tr: String, raw: String): String = when (tr) {
+        "doh" -> if (raw.startsWith("http")) raw else "https://$raw/dns-query"
+        "dot" -> normalizeHostPort(raw, 853)
+        else -> normalizeHostPort(raw, 53)
+    }
+
     private fun buildNoizOrDnsttSpec(
         parsed: ParsedSidecarProfile,
         socksPort: Int,
@@ -508,12 +516,14 @@ object SidecarProfileCodec {
         val domain = cfg.getStr("domain").orEmpty()
         val pubkey = cfg.getStr("pubkey").orEmpty()
         val tr = transport.ifBlank { cfg.getStr("transport") ?: "udp" }.lowercase()
-        val res = resolverOverride.trim().ifBlank { cfg.getStr("resolver").orEmpty().ifBlank { "1.1.1.1:53" } }
+        val poolRaw = resolverOverride.split(',', '\n', ';').map { it.trim() }.filter { it.isNotEmpty() }
+            .ifEmpty { listOf(cfg.getStr("resolver").orEmpty().ifBlank { "1.1.1.1:53" }) }
+        val pool = poolRaw.map { formatResolverForTransport(tr, it) }.distinct()
         val args = mutableListOf<String>()
         when (tr) {
-            "doh" -> { args.add("-doh"); args.add(if (res.startsWith("http")) res else "https://$res/dns-query") }
-            "dot" -> { args.add("-dot"); args.add(normalizeHostPort(res, 853)) }
-            else -> { args.add("-udp"); args.add(normalizeHostPort(res, 53)) }
+            "doh" -> { args.add("-doh"); args.add(pool.first()) }
+            "dot" -> { args.add("-dot"); args.add(pool.first()) }
+            else -> { args.add("-udp"); args.add(pool.first()) }
         }
         args.add("-pubkey"); args.add(pubkey)
         if (utls.isNotBlank()) { args.add("-utls"); args.add(utls.trim()) }
@@ -525,7 +535,7 @@ object SidecarProfileCodec {
         }
         args.add(domain)
         args.add("127.0.0.1:$socksPort")
-        return SidecarLaunchSpec(engine, args, "127.0.0.1:$socksPort", env)
+        return SidecarLaunchSpec(engine, args, "127.0.0.1:$socksPort", env, resolverPool = pool, resolverArgIndex = 1)
     }
 
     private fun buildVayDnsSpec(parsed: ParsedSidecarProfile, socksPort: Int, env: Map<String, String>, v: VayDnsSettings): SidecarLaunchSpec {
@@ -533,12 +543,14 @@ object SidecarProfileCodec {
         val domain = cfg.getStr("domain").orEmpty()
         val pubkey = cfg.getStr("pubkey").orEmpty()
         val tr = v.transport.ifBlank { cfg.getStr("transport") ?: "udp" }.lowercase()
-        val res = v.resolver.trim().ifBlank { cfg.getStr("resolver").orEmpty().ifBlank { "1.1.1.1:53" } }
+        val poolRaw = v.parsedResolvers()
+            .ifEmpty { listOf(cfg.getStr("resolver").orEmpty().ifBlank { "1.1.1.1:53" }) }
+        val pool = poolRaw.map { formatResolverForTransport(tr, it) }.distinct()
         val args = mutableListOf<String>()
         when (tr) {
-            "doh" -> { args.add("-doh"); args.add(if (res.startsWith("http")) res else "https://$res/dns-query") }
-            "dot" -> { args.add("-dot"); args.add(normalizeHostPort(res, 853)) }
-            else -> { args.add("-udp"); args.add(normalizeHostPort(res, 53)) }
+            "doh" -> { args.add("-doh"); args.add(pool.first()) }
+            "dot" -> { args.add("-dot"); args.add(pool.first()) }
+            else -> { args.add("-udp"); args.add(pool.first()) }
         }
         args.add("-pubkey"); args.add(pubkey)
         args.add("-domain"); args.add(domain)
@@ -566,7 +578,7 @@ object SidecarProfileCodec {
         if (v.queueSize > 0) { args.add("-queue-size"); args.add(v.queueSize.toString()) }
         if (v.kcpWindowSize > 0) { args.add("-kcp-window-size"); args.add(v.kcpWindowSize.toString()) }
         if (v.queueOverflow.isNotBlank()) { args.add("-queue-overflow"); args.add(v.queueOverflow.trim()) }
-        return SidecarLaunchSpec(EngineType.VAY_DNS, args, "127.0.0.1:$socksPort", env)
+        return SidecarLaunchSpec(EngineType.VAY_DNS, args, "127.0.0.1:$socksPort", env, resolverPool = pool, resolverArgIndex = 1)
     }
 
     private fun buildSlipstreamSpec(parsed: ParsedSidecarProfile, workDir: File, socksPort: Int, env: Map<String, String>, sl: SlipstreamSettings): SidecarLaunchSpec {
