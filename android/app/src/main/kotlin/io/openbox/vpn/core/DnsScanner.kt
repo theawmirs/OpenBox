@@ -121,37 +121,61 @@ object DnsScanner {
         "AAAA" to 28
     )
 
-    // Tier 1 (Anycast / major public resolvers) + Tier 2 (alternate global resolvers)
-    val DEFAULT_RESOLVERS: List<String> = listOf(
-        // Tier 1
-        "1.1.1.1", "1.0.0.1",
-        "8.8.8.8", "8.8.4.4",
-        "9.9.9.9", "149.112.112.112",
-        "208.67.222.222", "208.67.220.220",
-        "94.140.14.14", "94.140.15.15",
-        "76.76.2.0", "76.76.10.0",
-        "185.228.168.9", "185.228.169.9",
-        "4.2.2.1", "4.2.2.2", "4.2.2.3", "4.2.2.4",
-        // Tier 2
-        "64.6.64.6", "64.6.65.6",
-        "84.200.69.80", "84.200.70.40",
-        "8.26.56.26", "8.20.247.20",
-        "77.88.8.8", "77.88.8.1",
-        "223.5.5.5", "223.6.6.6",
-        "119.29.29.29", "114.114.114.114",
-        "194.242.2.2", "194.242.2.3",
-        "45.90.28.0", "45.90.30.0",
-        "176.103.130.130", "176.103.130.131",
-        "91.239.100.100", "89.233.43.71",
-        "74.82.42.42", "199.85.126.10",
-        "199.85.127.10", "195.46.39.39",
-        "195.46.39.40", "156.154.70.1",
-        "156.154.71.1", "185.121.177.177",
-        "169.239.202.202", "178.22.122.100",
-        "185.51.200.2", "10.202.10.202",
-        "10.202.10.102", "193.110.81.0",
-        "185.222.222.222", "146.112.41.2"
-    ).filter { !it.startsWith("10.") }
+    // Tier 1 fallback core (used only if bundled resolvers/default_resolvers.txt is absent).
+    private val CORE_RESOLVERS: List<String> = listOf(
+        "1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9", "149.112.112.112",
+        "208.67.222.222", "208.67.220.220", "94.140.14.14", "94.140.15.15",
+        "76.76.2.0", "76.76.10.0", "185.228.168.9", "185.228.169.9",
+        "4.2.2.1", "4.2.2.2", "4.2.2.3", "4.2.2.4", "64.6.64.6", "64.6.65.6",
+        "84.200.69.80", "84.200.70.40", "8.26.56.26", "8.20.247.20",
+        "77.88.8.8", "77.88.8.1", "194.242.2.2", "194.242.2.3",
+        "45.90.28.0", "45.90.30.0", "176.103.130.130", "176.103.130.131",
+        "178.22.122.100", "185.51.200.2", "193.110.81.0", "185.222.222.222"
+    )
+
+    @Volatile
+    private var bundledResolvers: List<String> = loadBundledFromClasspath()
+
+    /** Registers the full resolver pool loaded from Android AssetManager at app startup. */
+    fun registerBundledPoolFromText(raw: String) {
+        val parsed = parseCleanPublicIpv4Pool(raw)
+        if (parsed.size > CORE_RESOLVERS.size) {
+            bundledResolvers = parsed
+        }
+    }
+
+    fun defaultResolvers(): List<String> = bundledResolvers
+
+    val DEFAULT_RESOLVERS: List<String>
+        get() = bundledResolvers
+
+    private fun loadBundledFromClasspath(): List<String> {
+        val raw = runCatching {
+            DnsScanner::class.java.classLoader
+                ?.getResourceAsStream("resolvers/default_resolvers.txt")
+                ?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText() }
+        }.getOrNull()
+        val parsed = if (!raw.isNullOrBlank()) parseCleanPublicIpv4Pool(raw) else emptyList()
+        return if (parsed.size >= CORE_RESOLVERS.size) parsed else CORE_RESOLVERS
+    }
+
+    private fun parseCleanPublicIpv4Pool(raw: String): List<String> {
+        val out = LinkedHashSet<String>()
+        raw.lineSequence().forEach { line ->
+            val token = line.substringBefore('#').trim()
+            if (token.isEmpty()) return@forEach
+            val v = ipToLong(token) ?: return@forEach
+            val a = ((v ushr 24) and 0xFFL).toInt()
+            val b = ((v ushr 16) and 0xFFL).toInt()
+            if (a == 0 || a == 10 || a == 127 || a >= 224) return@forEach
+            if (a == 172 && b in 16..31) return@forEach
+            if (a == 192 && b == 168) return@forEach
+            if (a == 169 && b == 254) return@forEach
+            out.add(longToIp(v))
+        }
+        return out.toList()
+    }
 
     // Curated public CIDR prefixes for quick country sampling (user can also paste any CIDR list).
     val COUNTRY_CIDRS: Map<String, List<String>> = linkedMapOf(

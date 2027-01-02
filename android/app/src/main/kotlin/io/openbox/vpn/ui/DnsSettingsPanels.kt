@@ -479,6 +479,7 @@ fun DnsScannerPanel(
     var selectedCountry by remember { mutableStateOf("IR") }
     var selectedOctets by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var sampleCount by remember { mutableIntStateOf(64) }
+    var defaultPoolLimit by remember { mutableIntStateOf(300) }
     var customListText by remember { mutableStateOf("") }
 
     var mode by remember { mutableStateOf(DnsScanMode.BLACKOUT) }
@@ -686,7 +687,18 @@ fun DnsScannerPanel(
                 )
             }
             DnsListSource.DEFAULT -> {
-                Text("Built-in pool: ${DnsScanner.DEFAULT_RESOLVERS.size} global & regional resolvers.", style = MaterialTheme.typography.bodySmall, color = OpenBoxColors.TextMuted)
+                val poolSize = DnsScanner.defaultResolvers().size
+                Text("Built-in pool: $poolSize unique public resolvers (deduplicated).", style = MaterialTheme.typography.bodySmall, color = OpenBoxColors.TextMuted)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(100, 300, 1000, 0).forEach { lim ->
+                        FilterChip(
+                            selected = defaultPoolLimit == lim,
+                            onClick = { defaultPoolLimit = lim },
+                            label = { Text(if (lim == 0) "All ($poolSize)" else "Sample $lim") },
+                            colors = dnsChipColors()
+                        )
+                    }
+                }
             }
         }
 
@@ -781,7 +793,11 @@ fun DnsScannerPanel(
                         return@Button
                     }
                     val candidates = when (listSource) {
-                        DnsListSource.DEFAULT -> DnsScanner.DEFAULT_RESOLVERS
+                        DnsListSource.DEFAULT -> {
+                            val pool = DnsScanner.defaultResolvers()
+                            val ordered = if (shuffle) pool.shuffled() else pool
+                            if (defaultPoolLimit > 0) ordered.take(defaultPoolLimit) else ordered
+                        }
                         DnsListSource.COUNTRY -> DnsScanner.generateFromCidrs(
                             DnsScanner.COUNTRY_CIDRS[selectedCountry].orEmpty(),
                             sampleCount,

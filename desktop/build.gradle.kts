@@ -55,16 +55,29 @@ compose.desktop {
     }
 }
 
-// Always copy sidecar & sing-box binaries into a real bin/ directory after createDistributable.
+// Always copy sidecar & sing-box binaries into bin/ and embed requireAdministrator UAC manifest on Windows.
 tasks.matching { it.name == "createDistributable" }.configureEach {
     doLast {
+        val appDir = layout.buildDirectory.dir("compose/binaries/main/app/OpenBox").get().asFile
         val srcBin = project.file("bin")
-        val dstBin = layout.buildDirectory.dir("compose/binaries/main/app/OpenBox/bin").get().asFile
+        val dstBin = appDir.resolve("bin")
         if (dstBin.exists() && !dstBin.isDirectory) dstBin.delete()
         dstBin.mkdirs()
         if (srcBin.isDirectory) {
             srcBin.listFiles { f -> f.isFile && (f.name.endsWith(".exe") || !f.name.contains('.')) }?.forEach { f ->
                 f.copyTo(dstBin.resolve(f.name), overwrite = true)
+            }
+        }
+        val isWin = System.getProperty("os.name")?.lowercase()?.contains("win") == true
+        val exeFile = appDir.resolve("OpenBox.exe")
+        val adminScript = project.rootDir.parentFile.resolve("scripts/set-exe-admin.ps1")
+        if (isWin && exeFile.exists() && adminScript.exists()) {
+            exec {
+                commandLine(
+                    "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                    "-File", adminScript.absolutePath,
+                    "-ExePath", exeFile.absolutePath
+                )
             }
         }
     }

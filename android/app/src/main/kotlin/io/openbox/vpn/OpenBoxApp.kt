@@ -1,6 +1,7 @@
 package io.openbox.vpn
 
 import android.app.Application
+import io.openbox.vpn.core.DnsScanner
 import io.openbox.vpn.data.ProfileStore
 import io.openbox.vpn.data.SettingsRepository
 
@@ -14,5 +15,10 @@ class OpenBoxApp : Application() {
         super.onCreate()
         profileStore = ProfileStore(this)
         settingsRepository = SettingsRepository(this)
+        runCatching {
+            assets.open("resolvers/default_resolvers.txt").bufferedReader(Charsets.UTF_8).use {
+                DnsScanner.registerBundledPoolFromText(it.readText())
+            }
+        }
     }
 }

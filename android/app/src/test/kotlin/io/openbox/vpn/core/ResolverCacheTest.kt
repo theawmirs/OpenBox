@@ -54,4 +54,14 @@ class ResolverCacheTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun bundledResolverPoolIsLargeUniqueAndPublicOnly() {
+        val raw = File("src/main/assets/resolvers/default_resolvers.txt").readText(Charsets.UTF_8)
+        DnsScanner.registerBundledPoolFromText(raw)
+        val pool = DnsScanner.defaultResolvers()
+        assertTrue("Expected >3000 resolvers, got ${pool.size}", pool.size > 3000)
+        assertEquals(pool.size, pool.toSet().size)
+        assertTrue(pool.none { it.startsWith("10.") || it.startsWith("127.") || it.startsWith("192.168.") })
+    }
 }
